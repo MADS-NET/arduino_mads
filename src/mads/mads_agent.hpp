@@ -7,6 +7,16 @@
 #include <cstddef>
 #include <cstdint>
 
+// Largest JSON publish(JsonDocument&) can send, envelope included; a bigger
+// document makes publish() return false. Sized to each board's RAM.
+#ifndef MADS_PUBLISH_BUF_CAP
+#if defined(ARDUINO_ARCH_ESP32)
+#define MADS_PUBLISH_BUF_CAP 1024
+#else
+#define MADS_PUBLISH_BUF_CAP 256 // UNO R4 WiFi: 32 KB of RAM in all
+#endif
+#endif
+
 #ifndef MADS_LIB_VERSION
 // Must match the target broker's major.minor (Mads::check_version() only
 // compares up to the last '.'); override at build time if pointing at a
@@ -475,7 +485,7 @@ private:
 
   static constexpr size_t AGENT_ID_CAP = 32;  // fits "AA:BB:CC:DD:EE:FF" + room for a custom id
   static constexpr size_t HOSTNAME_CAP = 16;  // "255.255.255.255\0"
-  static constexpr size_t PUBLISH_BUF_CAP = 256;
+  static constexpr size_t PUBLISH_BUF_CAP = MADS_PUBLISH_BUF_CAP;
   static constexpr size_t SUB_TOPIC_CAP = 24;
   char _agent_id[AGENT_ID_CAP] = {0};
   bool _agent_id_explicit = false;

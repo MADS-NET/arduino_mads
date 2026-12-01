@@ -1,0 +1,223 @@
+#include "ui.h"
+
+#include <WiFi.h>
+
+namespace {
+
+constexpr uint16_t BG = 0x0841, FG = TFT_WHITE, DIM = 0x8410, ACCENT = 0xFE60;
+constexpr uint16_t GOOD = 0x2E89, WARN = 0xFC00, BAD = 0xE8E4;
+constexpr int W = 240;
+
+constexpr int N_SENSOR = sizeof(SENSOR_RATES) / sizeof(SENSOR_RATES[0]);
+constexpr int N_SYSTEM = sizeof(SYSTEM_RATES) / sizeof(SYSTEM_RATES[0]);
+
+int nearest(const float *rates, int n, float hz) {
+  int best = 0;
+  for (int i = 1; i < n; ++i)
+    if (fabsf(rates[i] - hz) < fabsf(rates[best] - hz))
+      best = i;
+  return best;
+}
+
+void hz_text(char *buf, size_t n, float hz) { snprintf(buf, n, "%g Hz", hz); }
+
+void duration_text(char *buf, size_t n, uint32_t minutes) {
+  snprintf(buf, n, "%luh%02lu", (unsigned long)(minutes / 60),
+           (unsigned long)(minutes % 60));
+}
+
+} // namespace
+
+bool Ui::handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,
+                float &system_hz) {
+  using G = NessoGestures::Gesture;
+  const bool sensors = _screen == Screen::sensors;
+  const float *rates = sensors ? SENSOR_RATES : SYSTEM_RATES;
+  const int n = sensors ? N_SENSOR : N_SYSTEM;
+
+  if (!_picking) {
+    if (g == G::swipe_left || g == G::swipe_right) {
+      _screen = sensors ? Screen::system : Screen::sensors;
+    } else if (g == G::swipe_up || g == G::swipe_down) {
+      _picking = true;
+      _choice = nearest(rates, n, sensors ? sensors_hz : system_hz);
+    }
+    return false;
+  }
+
+  if (g == G::swipe_up && _choice > 0) // up = faster
+    --_choice;
+  else if (g == G::swipe_down && _choice < n - 1)
+    ++_choice;
+  else if (g == G::swipe_left || g == G::swipe_right)
+    _picking = false; // cancel
+  else if (g == G::tap || confirm) {
+    _picking = false;
+    (sensors ? sensors_hz : system_hz) = rates[_choice];
+    return true;
+  }
+  return false;
+}
+
+void Ui::draw(const SensorSample &s, const SystemSample &y, const PubStats &p,
+              float sensors_hz, float system_hz) {
+  const bool sensors = _screen == Screen::sensors;
+  _canvas.fillScreen(BG);
+  header(sensors ? "SENSORS" : "SYSTEM", sensors ? sensors_hz : system_hz,
+         p.connected);
+  if (_picking)
+    draw_picker(sensors ? sensors_hz : system_hz);
+  else if (sensors)
+    draw_sensors(s, p);
+  else
+    draw_system(y);
+  _canvas.pushSprite(0, 0);
+}
+
+void Ui::header(const char *title, float rate, bool connected) {
+  auto &g = _canvas;
+  g.setTextDatum(textdatum_t::top_left);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextColor(FG);
+  g.drawString(title, 6, 2);
+  // Page dots: which of the two screens this is.
+  const bool first = strcmp(title, "SENSORS") == 0;
+  g.fillCircle(112, 11, 3, first ? FG : DIM);
+  g.fillCircle(122, 11, 3, first ? DIM : FG);
+
+  char buf[16];
+  hz_text(buf, sizeof(buf), rate);
+  g.setFont(&fonts::Font2);
+  g.setTextDatum(textdatum_t::top_right);
+  g.setTextColor(ACCENT);
+  g.drawString(buf, W - 18, 3);
+  g.fillCircle(W - 8, 11, 4, connected ? GOOD : BAD); // MADS link
+  g.drawFastHLine(0, 22, W, DIM);
+}
+
+void Ui::draw_sensors(const SensorSample &s, const PubStats &p) {
+  auto &g = _canvas;
+  char buf[24];
+  static const int COL[3] = {100, 166, 232}; // right edges of x, y, z
+  g.setFont(&fonts::Font2);
+
+  g.setTextColor(DIM);
+  g.setTextDatum(textdatum_t::top_right);
+  for (int i = 0; i < 3; ++i)
+    g.drawString(i == 0 ? "x" : i == 1 ? "y" : "z", COL[i], 25);
+  g.setTextDatum(textdatum_t::top_left);
+  g.drawString("acc g", 6, 41);
+  g.drawString("gyr /s", 6, 59);
+
+  g.setTextColor(FG);
+  g.setTextDatum(textdatum_t::top_right);
+  for (int i = 0; i < 3; ++i) {
+    snprintf(buf, sizeof(buf), "%+.3f", s.acc[i]);
+    g.drawString(buf, COL[i], 41);
+    snprintf(buf, sizeof(buf), "%+.1f", s.gyr[i]);
+    g.drawString(buf, COL[i], 59);
+  }
+
+  g.drawFastHLine(0, 79, W, DIM);
+  struct Cell { const char *name; int value; };
+  const Cell cells[6] = {{"D1", s.d1},     {"D2", s.adc[0]}, {"D3", s.adc[1]},
+                         {"G0", s.adc[2]}, {"G1", s.adc[3]}, {nullptr, 0}};
+  for (int i = 0; i < 5; ++i) {
+    const int x = (i % 3) * 78, y = 84 + (i / 3) * 18;
+    g.setTextDatum(textdatum_t::top_left);
+    g.setTextColor(DIM);
+    g.drawString(cells[i].name, x + 6, y);
+    g.setTextDatum(textdatum_t::top_right);
+    g.setTextColor(FG);
+    snprintf(buf, sizeof(buf), "%d", cells[i].value);
+    g.drawString(buf, x + 72, y);
+  }
+
+  g.setFont(&fonts::Font0);
+  g.setTextDatum(textdatum_t::bottom_left);
+  g.setTextColor(DIM);
+  snprintf(buf, sizeof(buf), "sent %.1f Hz", p.sensors_hz);
+  g.drawString(buf, 6, 134);
+  g.setTextDatum(textdatum_t::bottom_right);
+  snprintf(buf, sizeof(buf), "failed %lu", (unsigned long)p.failures);
+  g.drawString(buf, W - 6, 134);
+}
+
+void Ui::draw_system(const SystemSample &y) {
+  auto &g = _canvas;
+  char buf[48];
+
+  // Battery: big percentage, gauge, state.
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextDatum(textdatum_t::top_left);
+  const uint16_t level = y.soc > 50 ? GOOD : y.soc > 20 ? WARN : BAD;
+  g.setTextColor(level);
+  snprintf(buf, sizeof(buf), "%u%%", y.soc);
+  g.drawString(buf, 6, 28);
+  g.drawRect(76, 31, 64, 20, FG);
+  g.fillRect(140, 37, 3, 8, FG);
+  g.fillRect(78, 33, 60 * y.soc / 100, 16, level);
+
+  g.setFont(&fonts::Font2);
+  g.setTextDatum(textdatum_t::top_right);
+  g.setTextColor(FG);
+  snprintf(buf, sizeof(buf), "%.2f V", y.voltage);
+  g.drawString(buf, W - 6, 26);
+  g.setTextColor(strcmp(y.charge, "not_charging") ? ACCENT : DIM);
+  g.drawString(y.usb ? y.charge : "on battery", W - 6, 42);
+
+  g.setTextDatum(textdatum_t::top_left);
+  g.setTextColor(FG);
+  char eta[12] = "";
+  if (y.ttf_min != 0xFFFF && y.current > 0)
+    duration_text(eta, sizeof(eta), y.ttf_min);
+  else if (y.tte_min != 0xFFFF)
+    duration_text(eta, sizeof(eta), y.tte_min);
+  snprintf(buf, sizeof(buf), "%+d mA  %+d mW  %s %s", int(y.current * 1000),
+           y.power_mw, !*eta ? "" : y.current > 0 ? "full in" : "left", eta);
+  g.drawString(buf, 6, 60);
+
+  snprintf(buf, sizeof(buf), "chip %.0f  imu %.0f  gauge %.0f  C", y.temp_chip,
+           y.temp_imu, y.temp_gauge);
+  g.drawString(buf, 6, 78);
+
+  snprintf(buf, sizeof(buf), "%s  %d dBm  ch %u", WiFi.SSID().c_str(), y.rssi,
+           y.channel);
+  g.drawString(buf, 6, 96);
+  snprintf(buf, sizeof(buf), "%s   up %luh%02lum",
+           WiFi.localIP().toString().c_str(),
+           (unsigned long)(y.uptime_s / 3600),
+           (unsigned long)(y.uptime_s / 60 % 60));
+  g.drawString(buf, 6, 114);
+}
+
+void Ui::draw_picker(float current) {
+  auto &g = _canvas;
+  const bool sensors = _screen == Screen::sensors;
+  const float *rates = sensors ? SENSOR_RATES : SYSTEM_RATES;
+  const int n = sensors ? N_SENSOR : N_SYSTEM;
+  char buf[24];
+
+  g.setTextDatum(textdatum_t::middle_center);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(DIM);
+  g.drawString(sensors ? "n1_sensors publish rate" : "n1_system publish rate",
+               W / 2, 32);
+  if (_choice > 0) {
+    hz_text(buf, sizeof(buf), rates[_choice - 1]);
+    g.drawString(buf, W / 2, 50);
+  }
+  if (_choice < n - 1) {
+    hz_text(buf, sizeof(buf), rates[_choice + 1]);
+    g.drawString(buf, W / 2, 104);
+  }
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(rates[_choice] == current ? FG : ACCENT);
+  hz_text(buf, sizeof(buf), rates[_choice]);
+  g.drawString(buf, W / 2, 77);
+
+  g.setFont(&fonts::Font0);
+  g.setTextColor(DIM);
+  g.drawString("up/down: change   tap/yellow: save", W / 2, 120);
+  g.drawString("left/right: cancel", W / 2, 130);
+}

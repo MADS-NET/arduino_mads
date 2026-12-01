@@ -359,7 +359,7 @@ bool ZmtpSession::curve_send(const uint8_t *data, size_t len, uint8_t flags) {
     // One-shot path. The handshake is long finished by the time any MESSAGE
     // is sent, so its scratch buffer is free -- reusing it is Sec 7.2's
     // "one static scratch" rule rather than a second buffer. Covers every
-    // JSON publish (Agent::PUBLISH_BUF_CAP is 256) and every topic and
+    // JSON publish on the UNO R4 (Agent::PUBLISH_BUF_CAP is 256) and every topic and
     // header frame, halving the Salsa20 work on the common case.
     //
     // The frame is built past the reserved header space so the outer ZMTP

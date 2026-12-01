@@ -131,6 +131,46 @@ are left at their UNO R4 defaults because nothing has measured them on an
 ESP32 yet; `set_pub_refresh_interval(0)` and `set_link_check_interval(0)`
 turn the first two off if you measure that they are not needed.
 
+### A complete Nesso N1 agent
+
+[`examples/nesso_n1_agent`](examples/nesso_n1_agent) turns a Nesso N1 into a
+self-contained MADS sensor node:
+
+* **WiFi without credentials in the code**, through
+  [NessoWiFiManager](extras/NessoWiFiManager), a reusable library in this
+  repository. The board joins the last used of up to 20 saved networks. To
+  add one, press the yellow button during the 2 s boot bar (or start with
+  none saved) and run the `nesso-wifi` CLI on a computer: it scans over BLE,
+  you pick a network and type the password, and it can list or forget the
+  saved ones. Saved networks can also be chosen on the display with up/down
+  swipes and the yellow button.
+* **Broker address and port stored with each network**, so nothing is
+  hard-coded and a board moved between lab and home finds the right broker.
+  `nesso-wifi` asks for them when adding a network (the sketch declares them,
+  the CLI stays generic) and edits them later:
+  `nesso-wifi --edit <SSID> --set address=10.0.0.9`.
+* **`n1_sensors`**, up to 100 Hz: accelerometer (g), gyroscope (deg/s), and
+  raw readings of the D1-D3 and Grove pins.
+* **`n1_system`**, up to 1 Hz: battery (voltage, current, charge, capacity,
+  time to empty/full, health, charging state, USB power), chip, IMU and
+  gauge temperatures, WiFi and memory.
+* **Display**: swipe left/right between a sensors and a system screen;
+  swipe up/down to pick that topic's publish rate, saved across reboots.
+
+Measured on the board: 99.97 Hz on `n1_sensors` (2999 messages in 30 s,
+longest interval 15 ms) together with 1 Hz on `n1_system`.
+
+It needs the `Arduino_Nesso_N1` library and the NessoWiFiManager folder:
+
+```sh
+arduino-cli lib install Arduino_Nesso_N1
+arduino-cli compile --fqbn esp32:esp32:arduino_nesso_n1 --upload -p <port> \
+  --library . --library extras/NessoWiFiManager examples/nesso_n1_agent
+```
+
+Building the CLI (C++20, CMake, Ninja) is described in
+[NessoWiFiManager's README](extras/NessoWiFiManager/README.md#companion-cli-nesso-wifi).
+
 ## Publishing
 
 `publish(JsonDocument&)` adds the standard MADS envelope fields for you —
@@ -144,6 +184,10 @@ any other MADS agent's:
 `agent_id` defaults to the WiFi MAC; pass your own to the constructor
 (`Mads::Agent agent("kiln_1")`) if you prefer. There is no RTC on this board,
 so `millis` stands in for the desktop agent's `timecode`/`timestamp`.
+
+**Size limit.** The serialized JSON, envelope included, must fit in 256 bytes
+on the UNO R4 and 1 KB on an ESP32; a bigger document makes `publish()` return
+`false`. Build with `-DMADS_PUBLISH_BUF_CAP=<bytes>` to change it.
 
 **Binary blobs** go out as `[topic][json meta][raw bytes]`, streamed straight
 from your buffer, so blob size is limited by the link and not by the
