@@ -339,6 +339,32 @@ at all, and when it does ask, the ESP32 believes the socket is fine. A PUB
 socket has no reply traffic to time out on, so the only defence is rebuilding
 the link periodically — `set_pub_refresh_interval()`, default 60 s.
 
+**On a Nesso N1 (ESP32-C6)** the modem round-trip is gone and a publish is
+an lwIP write. `curve_bench` (200-publish batches, 1.5 s apart) and a
+back-to-back flood that tagged each message with a sequence number, counted
+at the other end by `mads echo`:
+
+| | plain | CURVE |
+|---|---|---|
+| `publish()` mean, per batch | 2.1-2.2 ms | 1.4-2.1 ms |
+| `publish()` worst single call | 36 ms | 134 ms |
+| batch rate, 23-24 batches | 265-465 Hz, typ. 430 | 212-662 Hz, typ. 460 |
+| continuous flood | 431 Hz over 40 s | 537 Hz over 86 s; 527 Hz over 306 s |
+| delivered | 12923/12923, no gaps | all but 1-5 per PUB rebuild |
+
+Encryption is not measurably slower; the spread is WiFi airtime. JSON build
+is ~110 µs. There was no `publish()` failure in any run. The 1.5 s pause between
+`curve_bench` batches lets the TCP buffers drain, so the continuous flood is
+the better ceiling.
+
+**The 60 s PUB rebuild drops messages at high rate.** Over 306 s of CURVE
+flood the three rebuilds, 60.0 s apart, lost 5, 1 and 1 messages, all of them
+reported sent by `publish()`; at 5 Hz, 599/599 survived two rebuilds.
+Unconfirmed guess: the PUB socket never reads the broker's SUBSCRIBE, and
+closing a TCP socket with unread receive data sends RST, which makes the
+broker's kernel discard what libzmq has not yet read. If so, draining the
+socket before `close()` would fix it.
+
 Blob chunking follows the same logic: the plan suggested 64-byte chunks,
 which predates knowing what a write costs. At 64 bytes a 16 KB blob is 256
 writes ≈ 2.4 s. The chunk is a fixed slice of the existing static scratch, so
@@ -377,9 +403,30 @@ surface the library uses (`connect`/`connected`/`stop`/`write`/`read`/
 
 `esp32:esp32:arduino_nesso_n1` (Arduino Nesso N1, ESP32-C6, RISC-V) compiles
 and is covered by two desktop targets — `test_esp32_compat` for behaviour and
-`esp32_guards.sh` for the guard matrix. **No ESP32 board has ever run it.**
-Specifically untested: real `WiFiClient` corner semantics, the actual MAC
-octet order, and `esp_random()` on silicon.
+`esp32_guards.sh` for the guard matrix.
+
+**Run on a Nesso N1 on 2026-12-01** (esp32 core 3.3.12, `mads` v3.0.0):
+
+* MAC order: `agent_id` matched esptool's base MAC, so
+  `MAC_IS_REVERSED = false` is right.
+* Plain: settings fetch, then 148/148 publishes delivered to `mads echo`
+  while it watched; 599 in 120 s at a flat 200 ms once the USB-serial stall
+  below was fixed.
+* SUB: 40/40 `control` messages counted by the board (reported back in its
+  own publishes, since its serial output is too lossy to count from).
+* Broker restart under a running board: publishes fail for the ~20 s outage
+  and resume by themselves; the subscription is replayed (10/10 received
+  after the restart).
+* CURVE: `ZAP: granted`, 250 messages in 50 s, the 60 s PUB rebuild
+  renegotiates (`nonce_out` restarts), and a restarted `--crypto` broker is
+  rejoined with a fresh handshake.
+* Entropy: `entropy_init()` refuses before association and certifies after.
+  Three 4 KB dumps from three boots: 7.95 bits/byte (the ceiling for a 4 KB
+  sample), bit balance 0.499-0.504, |lag-1| < 0.021, all 16-byte blocks
+  distinct, zero 8-byte windows shared between boots.
+
+Not measured: whether the UNO R4 workarounds below can be switched off,
+blob publishing, and the SUB silence watchdog.
 
 Two fixtures make the off-board testing possible, and both are deliberately
 thin: `arduino_stub/WiFi.h` is a one-line alias onto the WiFiS3 stub, and
@@ -466,6 +513,15 @@ Not a fault; just a missing announcement, and an easy hour to lose to it.
 **`mads echo`'s stdout is block-buffered when redirected.** A run killed by a
 signal loses the buffer and looks exactly like a broker that relayed nothing.
 Give it a pty: `script -q /dev/null mads echo --jsonl`.
+
+**ESP32 USB serial blocks when nobody reads it** (esp32 core, any board with
+USB CDC on boot, the Nesso N1 included). With the cable in a host that has no
+terminal open, each `Serial` write waits up to 20 x 100 ms. A sketch that
+prints every loop then publishes once every ~24 s, which looks exactly like a
+slow or broken link. The examples call `Serial.setTxTimeoutMs(0)` under
+`#if ARDUINO_USB_CDC_ON_BOOT`. Also on the Nesso: opening the port after a
+long unread spell may reset the board, and the first few lines after opening
+come out garbled, so do not count events from its serial output.
 
 **Interrupts push onto the same stack on Cortex-M.** Any code that paints or
 walks the free stack region must mask interrupts first, or an ISR firing

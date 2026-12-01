@@ -10,10 +10,9 @@ code and several threads, which will never fit a microcontroller — and won't
 build for one at any RAM size. This library reimplements just the part of the
 ZMTP 3.0 wire protocol MADS actually uses, in about 70 KB of flash.
 
-> **Board support.** The UNO R4 WiFi is the verified target: everything below
-> has been run on one. ESP32 support compiles, selects the right platform
-> code, and is covered by the desktop test suite, but **has not yet run on a
-> board**. See [Boards](#boards).
+> **Board support.** Verified on hardware: the UNO R4 WiFi, and the Arduino
+> Nesso N1 (ESP32-C6). Other ESP32 boards compile but have not been run. See
+> [Boards](#boards).
 
 ```cpp
 #include <MadsUnoAgent.h>
@@ -91,7 +90,7 @@ You do not need `#include <ArduinoJson.h>` in your sketch —
 | Board | FQBN | Core | Status |
 |---|---|---|---|
 | Arduino UNO R4 WiFi | `arduino:renesas_uno:unor4wifi` | `arduino:renesas_uno` | **Verified on hardware** |
-| Arduino Nesso N1, other ESP32 | `esp32:esp32:arduino_nesso_n1` | `esp32:esp32` ≥ 3.3.3 | Compiles, tested off-board only |
+| Arduino Nesso N1, other ESP32 | `esp32:esp32:arduino_nesso_n1` | `esp32:esp32` ≥ 3.3.3 | **Nesso N1 verified on hardware**; other ESP32 boards compile only |
 
 For an ESP32 board the only difference is the core and the FQBN:
 
@@ -103,23 +102,26 @@ arduino-cli compile --fqbn esp32:esp32:arduino_nesso_n1 \
   --library /path/to/arduino_mads examples/minimal_pub
 ```
 
-Nothing in the sketch changes. The library picks its WiFi stack at compile
-time (`src/mads/wifi_compat.hpp`): `<WiFiS3.h>` on the UNO R4,
-`<WiFi.h>` on an ESP32. The API it uses out of either is the same, so the
-port is an include switch plus two details — MAC octet order, and which
-hardware RNG backs encryption.
+The library picks its WiFi stack at compile time
+(`src/mads/wifi_compat.hpp`): `<WiFiS3.h>` on the UNO R4, `<WiFi.h>` on an
+ESP32. The API it uses out of either is the same, so the port is an include
+switch plus two details — MAC octet order, and which hardware RNG backs
+encryption.
 
-**What is not yet known about the ESP32 path**, because no board has run it:
+Your sketch may need two board-level changes, both already made in the
+examples:
 
-* whether the esp32 core's `WiFiClient` matches in the corners this library
-  leans on (`connect()` returning exactly `1`, `write()` returning the full
-  count, how `available()` and `connected()` interact);
-* whether `WiFi.macAddress()` really fills in normal order there. If your
-  `agent_id` comes out backwards, flip `Mads::MAC_IS_REVERSED` in
-  `wifi_compat.hpp` — that is the only place it is decided;
-* with encryption on, whether the ESP32 RNG health check behaves. It is
-  gated on the radio being up, because `esp_random()` is only a true RNG
-  while RF is running.
+* **Pins.** The Nesso N1 has no `A0`, and its `LED_BUILTIN` sits on an I/O
+  expander that only the `Arduino_Nesso_N1` library can drive.
+* **USB serial.** On ESP32 boards whose `Serial` is native USB, every print
+  blocks for up to 2 s when the cable is in a computer with no terminal
+  open, so a loop that prints slows to a crawl. Add, after `Serial.begin()`:
+
+  ```cpp
+  #if ARDUINO_USB_CDC_ON_BOOT
+    Serial.setTxTimeoutMs(0);
+  #endif
+  ```
 
 Several tunables exist purely to work around the UNO R4's WiFi co-processor
 and are very likely unnecessary on an ESP32, where the radio is on the same
@@ -291,10 +293,23 @@ holding the hardware.
 
 ## How fast can it publish?
 
-Sustained **~40 messages/second** with encryption on, measured on hardware.
+Measured on hardware, small JSON messages published back-to-back:
 
-The interesting part is where the time goes, because it is not where people
-expect:
+| board | plain | encrypted |
+|---|---|---|
+| UNO R4 WiFi | similar to encrypted | **~40 messages/second** |
+| Arduino Nesso N1 | **~430 messages/second** | **~530 messages/second** |
+
+Treat these as ceilings, not operating points. On the Nesso a single
+`publish()` normally takes 1.5-2.5 ms but now and then stalls for 100+ ms
+(WiFi airtime), and at these rates the 60 s link rebuild loses a few
+messages each time (see *Reconnection* under
+[Troubleshooting](#troubleshooting)). Encryption costs no
+measurable time on either board; on the Nesso the plain-vs-encrypted gap is
+run-to-run WiFi variation.
+
+The rest of this section is about the UNO R4, where the interesting part is
+where the time goes, because it is not where people expect:
 
 | | |
 |---|---|
@@ -363,8 +378,10 @@ misreading it matters.
 healthy it looks, because on this board a dead one is undetectable: after a
 broker restart the WiFi module goes on reporting the socket as connected and
 accepting writes, so `publish()` returns true while nothing is delivered.
-Rebuilding on a timer is the only reliable defence; a PUB socket holds no
-unacknowledged state, so it costs nothing but one handshake per minute.
+Rebuilding on a timer is the only reliable defence. It costs one handshake
+per minute, and at high publish rates it also loses the few messages in
+flight when the old link closes: 1-5 per rebuild at ~530 Hz on a Nesso N1,
+with `publish()` reporting all of them as sent. At 5 Hz none were lost.
 `set_pub_refresh_interval(0)` disables it if you have a reason to.
 
 **A note on failed-handshake retries.** If the broker refuses the key, retrying is
@@ -400,13 +417,14 @@ publishing (including the >255-byte large-frame path).
 Not yet exercised on hardware: blob publishing from the board, and the
 optional SUB silence watchdog.
 
-**The ESP32 port has not run on a board at all.** What *is* checked, by
-`make test` in `test/desktop`: that the compat layer compiles under the esp32
-arch macro, that `MAC_IS_REVERSED` flips and `ensure_wifi()` acts on it, that
-the ESP32 entropy backend's radio gate and dead-source gate both work, and
-that each of the three targets (UNO R4, ESP32, desktop) selects exactly one
-entropy backend — with none at all when encryption is off. See
-[Boards](#boards) for what that leaves open.
+**On an Arduino Nesso N1 (ESP32-C6)**, against `mads broker` v3.0.0: settings
+fetch, publishing, SUB/`poll()` (40/40 messages received), recovery after a
+broker restart including subscription replay, encrypted operation against
+`mads broker --crypto` (including recovery after the broker restarts), the
+MAC octet order, and the hardware RNG across three boots. Details are in
+[DEVELOPER.md](DEVELOPER.md#the-esp32-port-and-what-it-is-worth). The
+desktop suite (`make test` in `test/desktop`) also covers the ESP32 compat
+layer and entropy backend selection.
 
 ---
 

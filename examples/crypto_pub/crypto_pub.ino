@@ -35,6 +35,11 @@
 const char *WIFI_SSID = SECRET_WIFI_SSID;
 const char *WIFI_PASS = SECRET_WIFI_PASS;
 const char *BROKER_HOST = SECRET_BROKER_HOST;
+#ifdef ARDUINO_ARDUINO_NESSO_N1
+const uint8_t SENSOR_PIN = D2; // the Nesso N1 has no A0; GPIO2 is an ADC pin
+#else
+const uint8_t SENSOR_PIN = A0;
+#endif
 // mads.ini [broker] settings_address port. Override it in arduino_secrets.h
 // (#define SECRET_SETTINGS_PORT 9192) when the broker is not on the default.
 #ifndef SECRET_SETTINGS_PORT
@@ -136,7 +141,7 @@ static void refresh_ssid_seen() {
 
   g_ssid_seen = false;
   for (int i = 0; i < n; ++i) {
-    if (strcmp(WiFi.SSID(i), SECRET_WIFI_SSID) == 0) {
+    if (String(WiFi.SSID(i)) == SECRET_WIFI_SSID) { // const char* on UNO R4, String on ESP32
       g_ssid_seen = true;
       break;
     }
@@ -170,12 +175,22 @@ static uint8_t led_state() {
 static void led_update() {
   const uint8_t slot = (millis() / LED_SLOT_MS) % 8;
   const bool on = (LED_PATTERN[led_state()] >> (7 - slot)) & 1;
+#ifndef ARDUINO_ARDUINO_NESSO_N1 // its LED is on an I/O expander, reachable only via the Arduino_Nesso_N1 library
   digitalWrite(LED_BUILTIN, on ? HIGH : LOW);
+#else
+  (void)on;
+#endif
 }
 
 void setup() {
+#ifndef ARDUINO_ARDUINO_NESSO_N1
   pinMode(LED_BUILTIN, OUTPUT);
+#endif
   Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+  // ESP32 USB serial otherwise blocks up to 2 s per print when no host reads it
+  Serial.setTxTimeoutMs(0);
+#endif
   while (!Serial && millis() < 3000) {}
 
 #ifdef MADS_ENABLE_CURVE
@@ -224,7 +239,7 @@ void loop() {
   last_publish = millis();
 
   doc.clear();
-  doc["a0"] = analogRead(A0);
+  doc["a0"] = analogRead(SENSOR_PIN);
 
   bool ok = agent.publish(doc);
 

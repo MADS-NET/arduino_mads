@@ -26,6 +26,11 @@
 Mads::Agent agent;
 JsonDocument doc;
 
+#ifdef ARDUINO_ARDUINO_NESSO_N1
+static const uint8_t SENSOR_PIN = D2; // the Nesso N1 has no A0; GPIO2 is an ADC pin
+#else
+static const uint8_t SENSOR_PIN = A0;
+#endif
 static const int BATCH = 200;
 
 static void report(const char *what, uint32_t total_us, uint32_t max_us,
@@ -134,7 +139,7 @@ void loop() {
   for (int i = 0; i < BATCH; ++i) {
     uint32_t t0 = micros();
     doc.clear();
-    doc["a0"] = analogRead(A0);
+    doc["a0"] = analogRead(SENSOR_PIN);
     doc["i"] = i;
     uint32_t t1 = micros();
     bool good = agent.publish(doc);

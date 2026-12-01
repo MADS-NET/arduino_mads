@@ -11,7 +11,7 @@
 // Must match the target broker's major.minor (Mads::check_version() only
 // compares up to the last '.'); override at build time if pointing at a
 // different MADS release.
-#define MADS_LIB_VERSION "v2.4.0"
+#define MADS_LIB_VERSION "v3.0.0"
 #endif
 
 namespace Mads {
