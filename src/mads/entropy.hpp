@@ -4,21 +4,24 @@
 // be fatal to any caller -- there is no fallback to random()/micros()/
 // analogRead(). A weak transient key destroys forward secrecy silently.
 //
-// Two backends implement this, selected by the board macros the Arduino
-// build vs. the desktop build define (see entropy_ra4m1.cpp/
-// entropy_desktop.cpp -- each is guarded so only one is ever compiled for
-// a given target, and both compile to nothing at all when
-// MADS_ENABLE_CURVE is undefined).
+// Three backends implement this, selected by the board macros the Arduino
+// build vs. the desktop build define (entropy_ra4m1.cpp for the UNO R4's
+// SCE TRNG, entropy_esp32.cpp for the ESP32's hardware RNG,
+// entropy_desktop.cpp for /dev/urandom -- each is guarded so only one is
+// ever compiled for a given target, and all three compile to nothing at all
+// when MADS_ENABLE_CURVE is undefined).
 #ifdef MADS_ENABLE_CURVE
 #include <cstddef>
 #include <cstdint>
 
 namespace Mads {
 
-/// One-time bring-up: on the board, initialises the SCE TRNG and runs a
-/// crude health check on its first output; on the desktop, opens
-/// /dev/urandom. Safe to call more than once -- the result is cached and
-/// returned again. Returns false if no usable source exists.
+/// One-time bring-up: on the UNO R4, initialises the SCE TRNG and runs a
+/// crude health check on its first output; on an ESP32, checks the radio is
+/// up (its RNG is only a true RNG while RF is running) and runs the same
+/// health check; on the desktop, opens /dev/urandom. Safe to call more than
+/// once -- a success is cached and returned again. Returns false if no
+/// usable source exists.
 bool entropy_init();
 
 /// Fills `out` with `n` bytes of entropy. Calls entropy_init() itself if

@@ -8,22 +8,66 @@
 #      proxy that goes stale the moment anything else in the library moves.
 #   2. The enabled build works and costs what we say it costs.
 #
-# Usage:  test/footprint_check.sh [--verbose]
+# Usage:  test/footprint_check.sh [uno_r4|nesso_n1]
+#         Default uno_r4 -- the hardware-verified target.
 # Exit:   0 if the disabled builds are crypto-free, 1 otherwise.
 set -u
 
-FQBN=arduino:renesas_uno:unor4wifi
+BOARD="${1:-uno_r4}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-CURVE_FLAG='build.extra_flags=-DMADS_ENABLE_CURVE'
 # Any of these appearing in a disabled build means crypto leaked into it.
 LEAK_RE='x25519|monocypher|salsa|poly1305|secretbox|curve_handshake|z85'
 
-NM="$(find "$HOME/Library/Arduino15/packages/arduino/tools/arm-none-eabi-gcc" \
-        -name 'arm-none-eabi-nm' -type f 2>/dev/null | head -1)"
+# Per-board: the FQBN, the nm that understands its objects, and the
+# build-property that gets -DMADS_ENABLE_CURVE into the compile.
+#
+# The property differs by core, and getting it wrong matters. renesas_uno's
+# platform.txt threads {build.extra_flags} through its recipes and its
+# boards.txt leaves it empty, so overriding it is free. esp32 boards set
+# build.extra_flags themselves in boards.txt (USB mode, etc.), so overriding
+# *that* would drop flags the board needs -- the per-language
+# compiler.{c,cpp}.extra_flags are the ones to add to there. Both are
+# belt-and-braces anyway: if the flag fails to take, the enabled build comes
+# out with no crypto symbols and the check below fails loudly rather than
+# reporting a false PASS.
+case "$BOARD" in
+  uno_r4)
+    FQBN=arduino:renesas_uno:unor4wifi
+    NM_NAME=arm-none-eabi-nm
+    NM_PKG=arduino/tools/arm-none-eabi-gcc
+    CURVE_PROPS=('--build-property' 'build.extra_flags=-DMADS_ENABLE_CURVE')
+    ;;
+  nesso_n1)
+    # UNVERIFIED: no ESP32 board has been built or run with this library.
+    # See DEVELOPER.md, "Porting to another board".
+    FQBN=esp32:esp32:arduino_nesso_n1
+    NM_NAME=riscv32-esp-elf-nm
+    NM_PKG=esp32/tools/riscv32-esp-elf-gcc
+    CURVE_PROPS=('--build-property' 'compiler.cpp.extra_flags=-DMADS_ENABLE_CURVE'
+                 '--build-property' 'compiler.c.extra_flags=-DMADS_ENABLE_CURVE')
+    ;;
+  *)
+    echo "footprint_check: unknown board '$BOARD' (want uno_r4 or nesso_n1)" >&2
+    exit 1
+    ;;
+esac
+
+# Arduino's data directory moves by platform; look in all the usual places
+# rather than assuming macOS.
+NM=""
+for root in "$HOME/Library/Arduino15/packages" \
+            "$HOME/.arduino15/packages" \
+            "$HOME/AppData/Local/Arduino15/packages"; do
+  [ -d "$root/$NM_PKG" ] || continue
+  NM="$(find "$root/$NM_PKG" -name "$NM_NAME" -type f 2>/dev/null | head -1)"
+  [ -n "$NM" ] && break
+done
 if [ -z "$NM" ]; then
-  echo "footprint_check: arm-none-eabi-nm not found; install the UNO R4 core." >&2
+  echo "footprint_check: $NM_NAME not found; install the core for $FQBN." >&2
   exit 1
 fi
+
+echo "board $BOARD  ($FQBN)"
 
 tmp="$REPO/.footprint_build"
 mkdir -p "$tmp"
@@ -37,7 +81,7 @@ build() {
   local out
   if [ "$enabled" = 1 ]; then
     out="$(arduino-cli compile --fqbn "$FQBN" --library "$REPO" \
-             --build-path "$tmp/bp" --build-property "$CURVE_FLAG" \
+             --build-path "$tmp/bp" "${CURVE_PROPS[@]}" \
              "$REPO/examples/$sketch" 2>&1)"
   else
     out="$(arduino-cli compile --fqbn "$FQBN" --library "$REPO" \

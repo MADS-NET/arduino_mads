@@ -28,6 +28,13 @@ This builds and runs:
 
 * `test_toml_scan` -- pure unit tests of the settings-reply scanner, no
   network involved. Always runs.
+* `test_esp32_compat` + `esp32_guards.sh` -- the ESP32 target of the port:
+  that `wifi_compat.hpp` compiles under the esp32 arch macro, that
+  `MAC_IS_REVERSED` flips and `ensure_wifi()` acts on it, that the ESP32
+  entropy backend's radio gate and dead-source gate both work, and that
+  every target selects exactly one entropy backend (none with CURVE off).
+  Needs no board and no broker. `make esp32-guards` runs just the guard
+  matrix, which needs no ArduinoJson either.
 * `test_zmtp_null` -- exercises `Mads::Agent::begin()`/`publish()`/
   `subscribe()`/`connect_sub()`/`poll()` against a real `mads broker` over a
   real TCP socket. **Skipped cleanly (exit 0, prints `SKIPPED`) unless
@@ -119,10 +126,14 @@ that define on the desktop build; it has no bearing on the board-side
 ```
 arduino_stub/WiFiS3.h   POSIX WiFiClient/WiFi stand-in, millis()/micros()/delay()
 arduino_stub/WiFiS3.cpp defines the extern WiFiClass WiFi instance
+arduino_stub/WiFi.h     the esp32 core's header name, aliased onto WiFiS3.h
+arduino_stub/esp_random.h  fixed-seed stand-in for ESP-IDF's esp_fill_random()
 Makefile                see above
+esp32_guards.sh         which entropy backend each target selects, asked of nm
 stackreport.py          call-graph stack-usage walker, see `make stackreport`
 test_toml_scan.cpp      pure unit tests
 test_zmtp_null.cpp      live test against a real broker (NULL mechanism)
 test_crypto_vectors.cpp Phase 2: primitive test vectors (added in Phase 2)
 test_entropy.cpp        Phase 3: entropy backend smoke test (added in Phase 3)
+test_esp32_compat.cpp   the ESP32 target: compat layer + entropy backend gates
 ```

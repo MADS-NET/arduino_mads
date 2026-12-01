@@ -26,9 +26,10 @@ Agent  (mads_agent.*)        settings fetch, publish/poll, reconnect policy
               ├── crypto/nacl_box.*   secretbox, box_beforenm
               ├── crypto/salsa20.*    Salsa20 / HSalsa20 / XSalsa20
               ├── crypto/monocypher*  X25519, Poly1305
-              ├── entropy_*.cpp       SCE TRNG (board) / urandom (desktop)
+              ├── entropy_*.cpp       SCE TRNG / ESP32 RNG / urandom
               └── z85.*               key decoding
   └── Transport (transport.hpp)  WifiTransport on board, POSIX socket in tests
+        └── wifi_compat.hpp      picks WiFiS3.h / WiFi.h, and MAC octet order
 ```
 
 ### The mechanism seam
@@ -197,7 +198,8 @@ freezes a bug.
 ### Footprint proof
 
 ```sh
-test/footprint_check.sh
+test/footprint_check.sh            # uno_r4 (default)
+test/footprint_check.sh nesso_n1   # esp32 -- never yet run, see Porting
 ```
 
 Builds every example both ways and greps the linked ELF for
@@ -206,6 +208,15 @@ count, not a byte count, is the property that matters** — a byte count goes
 stale the moment anything unrelated moves. It also fails if the *enabled*
 build has no crypto symbols, which catches a `--build-property` that silently
 did not take.
+
+The build property differs by core, which is why the board is a parameter
+rather than a constant: `renesas_uno` leaves `build.extra_flags` empty in
+`boards.txt` so overriding it is free, while esp32 boards set it themselves
+(USB mode and so on) and need `compiler.{c,cpp}.extra_flags` added to
+instead. The "enabled build has no crypto symbols" check is what protects
+against getting that wrong — it fails loudly rather than reporting a false
+pass. The esp32 path has not been run: there was no esp32 core available in
+the environment the port was done in.
 
 ### Hardware probes
 
@@ -336,9 +347,79 @@ acceptance criterion actually protects.
 
 ---
 
+## Porting to another board
+
+The library has exactly three places that know what board they are on. Adding
+a platform means touching those and nothing else — the whole protocol stack
+above `Transport` is plain C++ over `<cstdint>`/`<cstring>` and has no Arduino
+API in it at all.
+
+1. **`wifi_compat.hpp`** — picks the WiFi header, and declares
+   `Mads::MAC_IS_REVERSED`. Every WiFi library Arduino itself maintains
+   (WiFi, WiFi101, WiFiNINA, the mbed core's, WiFiS3) returns
+   `macAddress()` in reverse octet order; Espressif's esp32 core does not.
+   `ensure_wifi()` reads the constant rather than hardcoding a reversal.
+2. **`entropy_*.cpp`** — one CURVE entropy backend per platform, each
+   `#if`-guarded so exactly one is ever live, and all of them empty without
+   `MADS_ENABLE_CURVE`. Guard mistakes are silent at compile time, so
+   `test/desktop/esp32_guards.sh` asks the object files, via `nm`, who
+   actually defined `Mads::entropy_fill` under each target's real macro set.
+   Run it when you add a backend.
+3. **`library.properties`** — `architectures=`. Miss this and the IDE simply
+   will not offer the library for the board; nothing else complains.
+
+`WifiTransport` itself needed no change for ESP32: the Arduino `Client`
+surface the library uses (`connect`/`connected`/`stop`/`write`/`read`/
+`available`, plus `WiFi.begin`/`status`/`localIP`/`macAddress` and
+`WL_CONNECTED`) is identical across the two cores.
+
+### The ESP32 port, and what it is worth
+
+`esp32:esp32:arduino_nesso_n1` (Arduino Nesso N1, ESP32-C6, RISC-V) compiles
+and is covered by two desktop targets — `test_esp32_compat` for behaviour and
+`esp32_guards.sh` for the guard matrix. **No ESP32 board has ever run it.**
+Specifically untested: real `WiFiClient` corner semantics, the actual MAC
+octet order, and `esp_random()` on silicon.
+
+Two fixtures make the off-board testing possible, and both are deliberately
+thin: `arduino_stub/WiFi.h` is a one-line alias onto the WiFiS3 stub, and
+`arduino_stub/esp_random.h` is a fixed-seed xorshift with a stuck-source hook
+so the RNG health check's reject path is reachable. Neither emulates
+anything; they exist so the *selection* logic can be exercised.
+
+`test_esp32_compat` cannot define `ARDUINO`, even though a board build does:
+ArduinoJson's `ArduinoJson.hpp` keys off it to `#include <Arduino.h>`, and
+stubbing all of that (`String`, `Print`, `Stream`,
+`__FlashStringHelper`) would dwarf what it verifies. `esp32_guards.sh` covers
+the `ARDUINO`-defined case instead, which is the only case where it matters —
+that is what decides whether `entropy_desktop.cpp` stands down.
+
+### What the ESP32 makes redundant
+
+Most of the "Hardware gotchas" below are artifacts of the UNO R4's ESP32-S3
+being a *co-processor* behind a serial link. On an ESP32 the radio is the same
+die and lwIP is on-chip, so `connected()` is a local socket check: not a
+9.6 ms round-trip, and not a liar after a broker restart. That makes
+`set_pub_refresh_interval()`, `set_link_check_interval()`, `drain_pub()`-as-
+liveness-enabler and the `WiFi.begin()` backoff all probably unnecessary
+there.
+
+They are nonetheless left at their UNO R4 defaults, because "probably" is not
+a measurement and defaulting on an untested assumption is the worse of the two
+errors — a pointless 60 s PUB rebuild costs one handshake, while missing a
+dead link costs silent data loss. Re-measure on hardware before changing them.
+
+The RAM-driven decisions are a different matter and are simply conservative
+on an ESP32-C6 (320 KB usable vs 32 KB): `PUBLISH_BUF_CAP`, the 32-byte
+settings chunking, the 512-byte stack budget in [Stack](#stack).
+
+---
+
 ## Hardware gotchas
 
-Each of these cost real debugging time.
+Each of these cost real debugging time. Unless noted, they are UNO R4 /
+`renesas_uno` findings — see
+[What the ESP32 makes redundant](#what-the-esp32-makes-redundant).
 
 **`build_opt.h` cannot work on this core.** `renesas_uno@1.6.0`'s
 `platform.txt` never references `{build.opt.path}`, so nothing reads the

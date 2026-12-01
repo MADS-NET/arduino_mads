@@ -264,11 +264,57 @@ endif
 endif
 
 # ---------------------------------------------------------------------------
+# test_esp32_compat -- the ESP32 target of the port (Arduino Nesso N1 and
+# friends). Built with -DARDUINO -DARDUINO_ARCH_ESP32, so wifi_compat.hpp
+# takes its <WiFi.h> branch (arduino_stub/WiFi.h) and entropy_esp32.cpp is
+# the entropy backend -- entropy_desktop.cpp is #if'd out by -DARDUINO, so a
+# mistake in either guard surfaces here as an undefined reference or a
+# duplicate definition instead of silently.
+#
+# Always built with MADS_ENABLE_CURVE regardless of the make-level flag: the
+# entropy backend is the substantial part of the port and does not exist
+# without it.
+#
+# ARDUINO itself is NOT defined here -- see the comment at the top of
+# test_esp32_compat.cpp. The `esp32-guards` target below covers what that
+# costs.
+# ---------------------------------------------------------------------------
+ESP32_TEST_SRC := test_esp32_compat.cpp
+ESP32_BIN := $(BUILD)/test_esp32_compat
+HAVE_ESP32_TEST := $(wildcard $(ESP32_TEST_SRC))
+
+ifneq ($(HAVE_ESP32_TEST),)
+ESP32_DEFS := -DARDUINO_ARCH_ESP32 -DMADS_ENABLE_CURVE
+ESP32_SRCS := $(ESP32_TEST_SRC) $(SRC_DIR)/mads_agent.cpp \
+              $(SRC_DIR)/toml_scan.cpp $(SRC_DIR)/zmtp_session.cpp \
+              $(SRC_DIR)/curve.cpp $(SRC_DIR)/z85.cpp \
+              $(SRC_DIR)/entropy_esp32.cpp \
+              $(SRC_DIR)/crypto/salsa20.cpp \
+              $(SRC_DIR)/crypto/nacl_box.cpp $(STUB_DIR)/WiFiS3.cpp
+
+$(ESP32_BIN): $(ESP32_SRCS) $(SRC_DIR)/wifi_compat.hpp \
+              $(STUB_DIR)/WiFi.h $(STUB_DIR)/esp_random.h \
+              $(SRC_DIR)/crypto/monocypher_unit.c
+	$(CC) -std=c99 -Wall -O0 -g $(SAN) -DMADS_ENABLE_CURVE \
+	  -c $(SRC_DIR)/crypto/monocypher_unit.c \
+	  -o $(BUILD)/monocypher_unit_esp32.o
+	$(CXX) $(STD) $(WARN) $(SAN) $(OPT) $(INCLUDES) $(ESP32_DEFS) \
+	  -I$(SRC_DIR)/.. -I$(SRC_DIR)/crypto $(ESP32_SRCS) \
+	  $(BUILD)/monocypher_unit_esp32.o -o $@ $(LDFLAGS)
+endif
+
+# ---------------------------------------------------------------------------
 # Top-level targets
 # ---------------------------------------------------------------------------
-.PHONY: all test clean stackreport stackreport-arm
+.PHONY: all test clean stackreport stackreport-arm esp32-guards
 
-all: $(TOML_BIN) $(ZMTP_BIN) $(if $(HAVE_WIFI_TEST),$(WIFI_BIN)) $(if $(HAVE_CRYPTO_TEST),$(CRYPTO_BIN)) $(if $(HAVE_ENTROPY_TEST),$(ENTROPY_BIN) $(ENTROPY_DETERM_BIN)) $(if $(HAVE_CURVE_HS_TEST),$(CURVE_HS_BIN)) $(if $(HAVE_CURVE_GOLD_TEST),$(CURVE_GOLD_BIN)) $(if $(HAVE_CURVE_MSG_TEST),$(CURVE_MSG_BIN)) $(if $(HAVE_CURVE_AGENT_TEST),$(CURVE_AGENT_BIN))
+# Guard matrix: which entropy backend each target actually selects, asked of
+# the object files via nm. Needs no ArduinoJson and no linking, so it is
+# cheap and runs as part of `make test`.
+esp32-guards:
+	@bash ./esp32_guards.sh $(CXX)
+
+all: $(TOML_BIN) $(ZMTP_BIN) $(if $(HAVE_WIFI_TEST),$(WIFI_BIN)) $(if $(HAVE_CRYPTO_TEST),$(CRYPTO_BIN)) $(if $(HAVE_ENTROPY_TEST),$(ENTROPY_BIN) $(ENTROPY_DETERM_BIN)) $(if $(HAVE_CURVE_HS_TEST),$(CURVE_HS_BIN)) $(if $(HAVE_CURVE_GOLD_TEST),$(CURVE_GOLD_BIN)) $(if $(HAVE_CURVE_MSG_TEST),$(CURVE_MSG_BIN)) $(if $(HAVE_CURVE_AGENT_TEST),$(CURVE_AGENT_BIN)) $(if $(HAVE_ESP32_TEST),$(ESP32_BIN))
 
 test: all
 	@echo "--- test_toml_scan ---"
@@ -298,6 +344,12 @@ endif
 ifneq ($(HAVE_CURVE_AGENT_TEST),)
 	@echo "--- test_curve_agent ---"
 	$(CURVE_AGENT_BIN)
+endif
+ifneq ($(HAVE_ESP32_TEST),)
+	@echo "--- test_esp32_compat (ESP32 target: compat layer + entropy backend) ---"
+	$(ESP32_BIN)
+	@echo "--- esp32_guards (entropy backend selection, all targets) ---"
+	@bash ./esp32_guards.sh $(CXX)
 endif
 ifneq ($(HAVE_ENTROPY_TEST),)
 	@echo "--- test_entropy (desktop backend smoke test) ---"

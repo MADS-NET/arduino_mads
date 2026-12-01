@@ -1,5 +1,5 @@
 #include "mads_agent.hpp"
-#include <WiFiS3.h>
+#include "wifi_compat.hpp"
 #include <cstring>
 
 namespace Mads {
@@ -95,12 +95,18 @@ bool Agent::ensure_wifi(uint32_t timeout_ms) {
   snprintf(_hostname, sizeof(_hostname), "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
 
   if (!_agent_id_explicit && _agent_id[0] == '\0') {
-    // WiFi.macAddress() fills mac[] in reverse byte order -- a well-known
-    // quirk shared by WiFiNINA/WiFiS3, so mac[5] is the first byte printed.
+    // On Arduino's own WiFi libraries (WiFiS3 among them) macAddress() fills
+    // mac[] in reverse octet order, so mac[5] is the first octet printed; on
+    // Espressif's esp32 core it does not. See Mads::MAC_IS_REVERSED in
+    // wifi_compat.hpp, which is the one place to change if a board disagrees.
     byte mac[6];
     WiFi.macAddress(mac);
+    const int first = MAC_IS_REVERSED ? 5 : 0;
+    const int step = MAC_IS_REVERSED ? -1 : 1;
     snprintf(_agent_id, sizeof(_agent_id), "%02X:%02X:%02X:%02X:%02X:%02X",
-            mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]);
+             mac[first], mac[first + step], mac[first + 2 * step],
+             mac[first + 3 * step], mac[first + 4 * step],
+             mac[first + 5 * step]);
   }
   return true;
 }

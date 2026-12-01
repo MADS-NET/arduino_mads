@@ -1,13 +1,19 @@
 # MadsUnoAgent
 
-Turn an **Arduino UNO R4 WiFi** into a first-class agent of the
+Turn an **Arduino UNO R4 WiFi** — or an **ESP32 board** such as the Arduino
+Nesso N1 — into a first-class agent of the
 [MADS](https://github.com/pbosetti/MADS) framework — publishing sensor data
 straight to a MADS broker over WiFi, with no host PC in between.
 
 The desktop `Mads::Agent` needs libzmq, zmqpp and libsodium: about 3 MB of
-code and several threads, which will never fit a 32 KB microcontroller. This
-library reimplements just the part of the ZMTP 3.0 wire protocol MADS
-actually uses, in about 70 KB of flash.
+code and several threads, which will never fit a microcontroller — and won't
+build for one at any RAM size. This library reimplements just the part of the
+ZMTP 3.0 wire protocol MADS actually uses, in about 70 KB of flash.
+
+> **Board support.** The UNO R4 WiFi is the verified target: everything below
+> has been run on one. ESP32 support compiles, selects the right platform
+> code, and is covered by the desktop test suite, but **has not yet run on a
+> board**. See [Boards](#boards).
 
 ```cpp
 #include <MadsUnoAgent.h>
@@ -38,6 +44,7 @@ Internals, measurements and maintenance notes live in
 ## Contents
 
 - [Install](#install)
+- [Boards](#boards)
 - [Publishing](#publishing)
 - [Receiving](#receiving)
 - [Per-agent settings](#per-agent-settings)
@@ -78,6 +85,49 @@ arduino-cli compile --fqbn arduino:renesas_uno:unor4wifi \
 
 You do not need `#include <ArduinoJson.h>` in your sketch —
 `MadsUnoAgent.h` pulls it in.
+
+## Boards
+
+| Board | FQBN | Core | Status |
+|---|---|---|---|
+| Arduino UNO R4 WiFi | `arduino:renesas_uno:unor4wifi` | `arduino:renesas_uno` | **Verified on hardware** |
+| Arduino Nesso N1, other ESP32 | `esp32:esp32:arduino_nesso_n1` | `esp32:esp32` ≥ 3.3.3 | Compiles, tested off-board only |
+
+For an ESP32 board the only difference is the core and the FQBN:
+
+```sh
+arduino-cli core install esp32:esp32
+arduino-cli lib install ArduinoJson
+
+arduino-cli compile --fqbn esp32:esp32:arduino_nesso_n1 \
+  --library /path/to/arduino_mads examples/minimal_pub
+```
+
+Nothing in the sketch changes. The library picks its WiFi stack at compile
+time (`src/mads/wifi_compat.hpp`): `<WiFiS3.h>` on the UNO R4,
+`<WiFi.h>` on an ESP32. The API it uses out of either is the same, so the
+port is an include switch plus two details — MAC octet order, and which
+hardware RNG backs encryption.
+
+**What is not yet known about the ESP32 path**, because no board has run it:
+
+* whether the esp32 core's `WiFiClient` matches in the corners this library
+  leans on (`connect()` returning exactly `1`, `write()` returning the full
+  count, how `available()` and `connected()` interact);
+* whether `WiFi.macAddress()` really fills in normal order there. If your
+  `agent_id` comes out backwards, flip `Mads::MAC_IS_REVERSED` in
+  `wifi_compat.hpp` — that is the only place it is decided;
+* with encryption on, whether the ESP32 RNG health check behaves. It is
+  gated on the radio being up, because `esp_random()` is only a true RNG
+  while RF is running.
+
+Several tunables exist purely to work around the UNO R4's WiFi co-processor
+and are very likely unnecessary on an ESP32, where the radio is on the same
+die and lwIP is on-chip: `set_pub_refresh_interval()` (60 s forced PUB
+rebuild), `set_link_check_interval()`, and the WiFi association backoff. They
+are left at their UNO R4 defaults because nothing has measured them on an
+ESP32 yet; `set_pub_refresh_interval(0)` and `set_link_check_interval(0)`
+turn the first two off if you measure that they are not needed.
 
 ## Publishing
 
@@ -349,6 +399,14 @@ publishing (including the >255-byte large-frame path).
 
 Not yet exercised on hardware: blob publishing from the board, and the
 optional SUB silence watchdog.
+
+**The ESP32 port has not run on a board at all.** What *is* checked, by
+`make test` in `test/desktop`: that the compat layer compiles under the esp32
+arch macro, that `MAC_IS_REVERSED` flips and `ensure_wifi()` acts on it, that
+the ESP32 entropy backend's radio gate and dead-source gate both work, and
+that each of the three targets (UNO R4, ESP32, desktop) selects exactly one
+entropy backend — with none at all when encryption is off. See
+[Boards](#boards) for what that leaves open.
 
 ---
 

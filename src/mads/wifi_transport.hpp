@@ -1,10 +1,13 @@
 #pragma once
 #include "transport.hpp"
-#include <WiFiS3.h>
+#include "wifi_compat.hpp"
 
 namespace Mads {
 
-/// Transport over the UNO R4 WiFi's WiFiClient (WiFiS3 library).
+/// Transport over the board's WiFiClient -- WiFiS3 on the UNO R4 WiFi, the
+/// esp32 core's WiFi library on an ESP32 board. Both expose the same
+/// Arduino Client surface, so this class is shared; wifi_compat.hpp picks
+/// the header.
 class WifiTransport : public Transport {
 public:
   WifiTransport() = default;

@@ -3,9 +3,10 @@
 // Desktop backend: /dev/urandom. Guarded off entirely for a board build
 // (ARDUINO is defined by the Arduino builder for every sketch -- see
 // platform.txt's recipe.cpp.o.pattern, "-DARDUINO={runtime.ide.version}")
-// so this file compiles to nothing at all when targeting the board, and
-// entropy_ra4m1.cpp compiles to nothing at all on the desktop -- exactly
-// one of the two ever provides Mads::entropy_init/entropy_fill.
+// so this file compiles to nothing at all when targeting a board, and
+// entropy_ra4m1.cpp/entropy_esp32.cpp compile to nothing at all on the
+// desktop -- exactly one of the three ever provides
+// Mads::entropy_init/entropy_fill.
 #if defined(MADS_ENABLE_CURVE) && !defined(ARDUINO)
 
 // The test hook must be impossible to enable in a board build: if someone

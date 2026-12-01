@@ -7,11 +7,11 @@
 // (the real declarations) is not shipped with arduino:renesas_uno, so they
 // are declared by hand below.
 //
-// Verified on hardware 2026-09-05: see DEVELOPER.md. Guarded off entirely on
-// the desktop (ARDUINO_ARCH_RENESAS is only ever defined by the Arduino
-// builder's recipe.cpp.o.pattern) so it compiles but is never the desktop
-// path -- entropy_desktop.cpp provides Mads::entropy_init/entropy_fill
-// there instead.
+// Verified on hardware 2026-09-05: see DEVELOPER.md. Guarded off entirely
+// anywhere but a Renesas board (ARDUINO_ARCH_RENESAS is only ever defined by
+// the Arduino builder's recipe.cpp.o.pattern) so it compiles but is never
+// the desktop or ESP32 path -- entropy_desktop.cpp and entropy_esp32.cpp
+// provide Mads::entropy_init/entropy_fill there instead.
 #if defined(MADS_ENABLE_CURVE) && defined(ARDUINO_ARCH_RENESAS)
 
 #include <cstring>
