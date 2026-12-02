@@ -153,9 +153,21 @@ self-contained MADS sensor node:
   them when adding a network (the sketch declares them, the CLI stays
   generic) and edits them later: `nesso-wifi --edit <SSID> --set room=lab`.
   `nesso/system` reports which broker was used and how it was found.
-* **`nesso/sensors`**, 100 Hz by default, up to 200 Hz: accelerometer (`acc`, g) and gyroscope
-  (`gyr`, deg/s) as `[x, y, z]` arrays, and
-  raw readings of the D1-D3 and Grove pins.
+* **`nesso/sensors`**, 100 Hz by default, up to 400 Hz: accelerometer (`acc`, g)
+  and gyroscope (`gyr`, deg/s) as `[x, y, z]` arrays, and raw readings of the
+  D1-D3 and Grove pins (`gpio`). Up to 200 Hz each message is one sample. At
+  400 Hz each message is a batch, usually 6-8 samples:
+
+  ```json
+  {"acc":[[x,y,z],...], "gyr":[[x,y,z],...], "seq":1234, "dt":2.5, "gpio":{...}}
+  ```
+
+  Samples come from the IMU's FIFO, spaced by its own clock: sample `i` was
+  taken at `(seq + i) * dt` ms after 400 Hz started. A jump in `seq` between
+  messages is samples lost to a stall longer than the FIFO holds (~0.36 s).
+  `gpio` is read once per message. The IMU clock runs about 1% fast against
+  `millis` on the board tested (404 samples/s), so for long recordings use
+  `millis` to correct the time base.
 * **`nesso/system`**, up to 1 Hz: battery (voltage, current, charge, capacity,
   time to empty/full, health, charging state, USB power), chip, IMU and
   gauge temperatures, WiFi and memory.
@@ -164,9 +176,11 @@ self-contained MADS sensor node:
 
 Measured on the board, alongside 1 Hz on `nesso/system`: 99.97 Hz on
 `nesso/sensors` at the 100 Hz setting (2999 messages in 30 s, longest interval
-15 ms), and 200.2 Hz at 200 Hz (median interval 5 ms, 99% within 8 ms). A
-sample costs about 4.2 ms (1 ms reading, 3 ms `publish()`), so 400 Hz with one
-message per sample is out of reach; it would need several samples per message.
+15 ms), and 200.2 Hz at 200 Hz (median interval 5 ms, 99% within 8 ms). At 400
+Hz: 404 samples/s for 30 s with no gaps in `seq`; a simulated 200 ms stall lost
+nothing (caught up in 12-sample batches within ~0.1 s), a 700 ms one lost 134
+samples, reported as a `seq` jump. One message per sample tops out near 200
+Hz: a sample costs about 4.2 ms, 3 of them in `publish()`.
 
 It needs the `Arduino_Nesso_N1` library and the NessoWiFiManager folder:
 

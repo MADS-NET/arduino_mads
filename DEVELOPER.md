@@ -525,6 +525,14 @@ applying the API's gyro x/z cross-axis correction itself with the factor
 `bmi270_init()` stores in `gyr_cross_sens_zx`. Checked against the library at
 rest: equal within sample noise.
 
+**The BMI270 resends a FIFO frame that a burst read cut short.** A 20-byte read
+of FIFO_DATA (one 13-byte frame plus 7 bytes) removed only 18 bytes from the
+FIFO, and the next read started again at that frame's header. A reader that
+keeps the cut-off bytes and appends the next read loses sync. On the ESP32 the
+Wire buffer is 128 bytes, so reads are chunked: `examples/nesso_n1_agent`
+keeps only the complete frames of each read. Getting this wrong flushed the
+FIFO after every stall and silently dropped ~70 samples.
+
 **ESP32 USB serial blocks when nobody reads it** (esp32 core, any board with
 USB CDC on boot, the Nesso N1 included). With the cable in a host that has no
 terminal open, each `Serial` write waits up to 20 x 100 ms. A sketch that

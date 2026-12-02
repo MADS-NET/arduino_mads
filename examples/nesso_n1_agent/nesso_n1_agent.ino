@@ -9,7 +9,7 @@
 //   fallback. `nesso-wifi` asks for them when adding a network and edits
 //   them later (saved-networks menu, or `--edit SSID --set room=lab`).
 // * Publishes IMU and GPIO readings on `nesso/sensors` (default 100 Hz, max
-//   200 Hz) and battery, temperatures, WiFi and system state on
+//   400 Hz, which sends ~4 samples per message: see batch_to_json()) and battery, temperatures, WiFi and system state on
 //   `nesso/system` (default and max 1 Hz).
 // * Display: swipe left/right between the sensors and system screens; swipe
 //   up/down to pick that topic's publish rate (saved across reboots).
@@ -51,6 +51,7 @@ uint16_t g_broker_port = 0;
 const char *g_broker_via = "none";
 
 constexpr uint32_t CATCH_UP_US = 20000; // lateness made up before skipping
+constexpr uint32_t BATCH_PERIOD_US = 10000; // 400 Hz: ~4 samples a message
 
 // Publish rates in mHz, written by the UI and read by the publisher task.
 std::atomic<uint32_t> g_sensors_mhz{100000}, g_system_mhz{1000};
@@ -85,17 +86,47 @@ void save_rates() {
 void publisher(void *) {
   JsonDocument doc;
   SensorSample s;
+  SensorSample batch[MAX_BATCH];
   SystemSample y;
+  bool fifo_on = false;
+  uint32_t seq = 0; // next FIFO sample's index, lost ones included
   uint32_t next_s = micros(), next_y = micros();
   uint32_t window_start = millis(), sent_in_window = 0, failures = 0;
   float sent_hz = 0;
 
   for (;;) {
-    const uint32_t period_s = 1000000000ULL / g_sensors_mhz;
+    // 400 Hz streams through the IMU's FIFO, several samples per message; the
+    // lower rates read the IMU directly and send one sample per message.
+    const bool batch_mode = g_sensors_mhz >= 400000;
+    if (batch_mode != fifo_on) {
+      sensor_fifo(batch_mode);
+      fifo_on = batch_mode;
+      seq = 0;
+    }
+    const uint32_t period_s =
+        batch_mode ? BATCH_PERIOD_US : 1000000000ULL / g_sensors_mhz;
     const uint32_t period_y = 1000000000ULL / g_system_mhz;
 
     uint32_t now = micros();
-    if (int32_t(now - next_s) >= 0) {
+    if (batch_mode && int32_t(now - next_s) >= 0) {
+      uint32_t lost = 0;
+      const size_t n = read_sensor_batch(batch, MAX_BATCH, lost);
+      seq += lost; // every lost sample precedes batch[0]
+      if (n) {
+        doc.clear();
+        batch_to_json(batch, n, seq, FIFO_DT_MS, doc);
+        if (agent.publish(doc, SENSORS_TOPIC))
+          sent_in_window += n;
+        else
+          ++failures;
+        seq += n;
+        portENTER_CRITICAL(&g_mux);
+        g_sensors = batch[n - 1];
+        portEXIT_CRITICAL(&g_mux);
+      }
+      // A full batch means more is waiting (after a stall): drain at once.
+      next_s = micros() + (n == MAX_BATCH ? 0 : period_s);
+    } else if (!batch_mode && int32_t(now - next_s) >= 0) {
       read_sensors(s);
       doc.clear();
       sensors_to_json(s, doc);

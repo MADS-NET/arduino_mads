@@ -11,7 +11,7 @@ struct PubStats {
   bool connected;    // MADS PUB link up
 };
 
-constexpr float SENSOR_RATES[] = {200, 100, 50, 25, 20, 10, 5, 2, 1};
+constexpr float SENSOR_RATES[] = {400, 200, 100, 50, 25, 20, 10, 5, 2, 1};
 constexpr float SYSTEM_RATES[] = {1, 0.5f, 0.2f, 0.1f};
 
 class Ui {
