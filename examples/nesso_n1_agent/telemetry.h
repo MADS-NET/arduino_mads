@@ -35,7 +35,7 @@ struct SystemSample {
   uint32_t heap, heap_min;
 };
 
-/// IMU at 200 Hz, ADC pins as inputs, charger set up. Call after Wire is up.
+/// IMU at 400 Hz, ADC pins as inputs, charger set up. Call after Wire is up.
 bool telemetry_begin();
 void read_sensors(SensorSample &s);
 void read_system(SystemSample &s);

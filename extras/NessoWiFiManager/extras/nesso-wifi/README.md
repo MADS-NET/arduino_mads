@@ -26,8 +26,9 @@ network. The tool reads the declared keys, labels and defaults from the
 device; nothing is hard-coded, and with no declared settings nothing changes.
 
 - Interactive: after the password, each setting is prompted as
-  `<label> [<current>]:` (Enter keeps the current value). A setting with an
-  empty default is required and must be given.
+  `<label> [<current>]:` (Enter keeps the current value). The device marks each
+  setting as required or optional; a required setting must be given, while an
+  optional one may be left empty.
 - `--set KEY=VALUE` (repeatable) with `--ssid` provides settings when joining.
   Every required setting must be given or already stored for that SSID, else
   the tool exits with an error before sending anything.

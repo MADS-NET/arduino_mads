@@ -5,18 +5,42 @@
 
 namespace {
 
-// BMI270 at 200 Hz. The Nesso library's own IMU object runs at 25 Hz, which
-// would repeat every sample three times at the 100 Hz publish rate. Ranges stay
-// at +-4 g / +-2000 dps because BoschSensorClass's unit conversion assumes
-// them.
-class Imu200 : public BoschSensorClass {
+// BMI270 at 400 Hz, so the top 200 Hz publish rate never repeats a sample
+// (the Nesso library's own IMU object runs at 25 Hz). BoschSensorClass only
+// initialises and configures it: its readAcceleration()/readGyroscope() each
+// cost ~2.5 ms of I2C traffic, so read() below fetches both in one burst.
+class Imu : public BoschSensorClass {
 public:
-  Imu200() : BoschSensorClass(Wire) {}
+  Imu() : BoschSensorClass(Wire) {}
   bool begin() { return BoschSensorClass::begin(BOSCH_ACCELEROMETER_ONLY); }
+
+  /// Accel (g) and gyro (deg/s) in one 12-byte read of DATA_8..DATA_19.
+  bool read(float acc[3], float gyr[3]) {
+    Wire.beginTransmission(BMI2_I2C_PRIM_ADDR);
+    Wire.write(BMI2_ACC_X_LSB_ADDR);
+    if (Wire.endTransmission(false) != 0 ||
+        Wire.requestFrom(uint8_t(BMI2_I2C_PRIM_ADDR), uint8_t(12)) != 12)
+      return false;
+    int16_t raw[6];
+    for (int16_t &v : raw) {
+      const uint8_t lo = Wire.read();
+      v = int16_t(lo | Wire.read() << 8);
+    }
+    // The Bosch API's gyro cross-axis correction (x depends on z), with the
+    // chip's own factor, captured in configure_sensor().
+    const int32_t gx = raw[3] - (int32_t(_cross_zx) * raw[5]) / 512;
+    raw[3] = int16_t(gx > 32767 ? 32767 : gx < -32768 ? -32768 : gx);
+    for (int i = 0; i < 3; ++i) {
+      acc[i] = raw[i] / 8192.0f;      // +-4 g range
+      gyr[i] = raw[i + 3] / 16.384f;  // +-2000 dps range
+    }
+    return true;
+  }
 
 protected:
   int8_t configure_sensor(struct bmi2_dev *dev) override {
     // Same as the Nesso library's MyBoschSensor, except for the two ODRs.
+    _cross_zx = dev->gyr_cross_sens_zx; // read by bmi270_init() just before
     pinMode(LORA_ENABLE, INPUT); // inits the expander, clears its IRQ status
     bmi2_int_pin_config pin = {};
     pin.pin_type = BMI2_INT1;
@@ -29,13 +53,13 @@ protected:
     bmi2_sens_config cfg[2] = {};
     cfg[0].type = BMI2_ACCEL;
     cfg[0].cfg.acc.bwp = BMI2_ACC_NORMAL_AVG4;
-    cfg[0].cfg.acc.odr = BMI2_ACC_ODR_200HZ;
+    cfg[0].cfg.acc.odr = BMI2_ACC_ODR_400HZ;
     cfg[0].cfg.acc.filter_perf = BMI2_PERF_OPT_MODE;
     cfg[0].cfg.acc.range = BMI2_ACC_RANGE_4G;
     cfg[1].type = BMI2_GYRO;
     cfg[1].cfg.gyr.filter_perf = BMI2_PERF_OPT_MODE;
     cfg[1].cfg.gyr.bwp = BMI2_GYR_NORMAL_MODE;
-    cfg[1].cfg.gyr.odr = BMI2_GYR_ODR_200HZ;
+    cfg[1].cfg.gyr.odr = BMI2_GYR_ODR_400HZ;
     cfg[1].cfg.gyr.range = BMI2_GYR_RANGE_2000;
     cfg[1].cfg.gyr.ois_range = BMI2_GYR_OIS_2000;
 
@@ -49,9 +73,12 @@ protected:
       r = bmi2_sensor_enable(sensors, 2, dev);
     return r;
   }
+
+private:
+  int16_t _cross_zx = 0;
 };
 
-Imu200 imu;
+Imu imu;
 NessoBattery battery;
 
 constexpr uint8_t ADC_PINS[4] = {D2, D3, GROVE_IO_0, GROVE_IO_1};
@@ -100,8 +127,7 @@ bool telemetry_begin() {
 }
 
 void read_sensors(SensorSample &s) {
-  imu.readAcceleration(s.acc[0], s.acc[1], s.acc[2]);
-  imu.readGyroscope(s.gyr[0], s.gyr[1], s.gyr[2]);
+  imu.read(s.acc, s.gyr);
   for (int i = 0; i < 4; ++i)
     s.adc[i] = analogRead(ADC_PINS[i]);
   s.d1 = digitalRead(D1);
@@ -138,12 +164,11 @@ void read_system(SystemSample &s) {
 }
 
 void sensors_to_json(const SensorSample &s, JsonDocument &doc) {
-  static const char *AXES[3] = {"x", "y", "z"};
-  JsonObject acc = doc["acc"].to<JsonObject>();
-  JsonObject gyr = doc["gyr"].to<JsonObject>();
+  JsonArray acc = doc["acc"].to<JsonArray>(); // [x, y, z]
+  JsonArray gyr = doc["gyr"].to<JsonArray>();
   for (int i = 0; i < 3; ++i) {
-    acc[AXES[i]] = round_to(s.acc[i], 0.0001f);
-    gyr[AXES[i]] = round_to(s.gyr[i], 0.01f);
+    acc.add(round_to(s.acc[i], 0.0001f));
+    gyr.add(round_to(s.gyr[i], 0.01f));
   }
   JsonObject gpio = doc["gpio"].to<JsonObject>();
   gpio["d1"] = s.d1;

@@ -161,6 +161,7 @@ MADS_NULL_BROKER_PORT=9090 \
 | binary | needs a broker | what it covers |
 |---|---|---|
 | `test_toml_scan` | no | settings-reply scanner |
+| `test_discovery` | no | broker advertisement parsing; the fixture is a packet captured from `mads broker` v3.0.0 |
 | `test_crypto_vectors` | no | RFC/NaCl vectors for every primitive |
 | `test_curve_message` | no | MESSAGE framing, tamper/replay, Z85, write counts |
 | `test_curve_golden` | no | pinned HELLO/INITIATE bytes |
@@ -513,6 +514,16 @@ Not a fault; just a missing announcement, and an easy hour to lose to it.
 **`mads echo`'s stdout is block-buffered when redirected.** A run killed by a
 signal loses the buffer and looks exactly like a broker that relayed nothing.
 Give it a pty: `script -q /dev/null mads echo --jsonl`.
+
+**The BMI270 library's reads cost ~2.5 ms each** (Arduino_BMI270_BMM150,
+Nesso N1, I2C at 400 kHz). `readAcceleration()` and `readGyroscope()` each run
+the Bosch API's full `bmi2_get_sensor_data()`, several I2C transactions, and
+each fetches both sensors. Calling both took 5.2 ms of a 10 ms sample period.
+`examples/nesso_n1_agent` keeps the library for init and configuration only
+and reads DATA_8..DATA_19 (0x0C, 12 bytes) in one burst, about 0.75 ms,
+applying the API's gyro x/z cross-axis correction itself with the factor
+`bmi270_init()` stores in `gyr_cross_sens_zx`. Checked against the library at
+rest: equal within sample noise.
 
 **ESP32 USB serial blocks when nobody reads it** (esp32 core, any board with
 USB CDC on boot, the Nesso N1 included). With the cable in a host that has no

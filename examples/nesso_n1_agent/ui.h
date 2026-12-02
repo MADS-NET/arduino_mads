@@ -11,12 +11,16 @@ struct PubStats {
   bool connected;    // MADS PUB link up
 };
 
-constexpr float SENSOR_RATES[] = {100, 50, 25, 20, 10, 5, 2, 1};
+constexpr float SENSOR_RATES[] = {200, 100, 50, 25, 20, 10, 5, 2, 1};
 constexpr float SYSTEM_RATES[] = {1, 0.5f, 0.2f, 0.1f};
 
 class Ui {
 public:
-  explicit Ui(lgfx::LGFX_Device &display) : _display(display), _canvas(&display) {}
+  /// The topic names label the rate picker.
+  Ui(lgfx::LGFX_Device &display, const char *sensors_topic,
+     const char *system_topic)
+      : _display(display), _canvas(&display), _sensors_topic(sensors_topic),
+        _system_topic(system_topic) {}
 
   void begin() { _canvas.createSprite(240, 135); }
 
@@ -38,6 +42,7 @@ private:
 
   lgfx::LGFX_Device &_display;
   lgfx::LGFX_Sprite _canvas;
+  const char *_sensors_topic, *_system_topic;
   Screen _screen = Screen::sensors;
   bool _picking = false;
   int _choice = 0;

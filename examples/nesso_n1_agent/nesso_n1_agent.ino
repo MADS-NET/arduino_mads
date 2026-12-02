@@ -3,12 +3,14 @@
 // * WiFi via NessoWiFiManager: the last used of up to 20 saved networks, or
 //   setup mode (yellow button within 2 s of boot, or nothing saved yet) to
 //   pick a saved one on screen or provision a new one with `nesso-wifi`.
-// * The MADS broker address and settings port are stored with each network:
-//   `nesso-wifi` asks for them when adding a network, and edits them later
-//   (saved-networks menu, or `--edit SSID --set address=...`).
-// * Publishes IMU and GPIO readings on `n1_sensors` (default and max 100 Hz)
-//   and battery, temperatures, WiFi and system state on `n1_system` (default
-//   and max 1 Hz).
+// * The MADS broker is found per network, through settings stored with it:
+//   a discovery room (the broker's UDP advertisement), an address and port,
+//   or both, in which case the room is tried first and the address is the
+//   fallback. `nesso-wifi` asks for them when adding a network and edits
+//   them later (saved-networks menu, or `--edit SSID --set room=lab`).
+// * Publishes IMU and GPIO readings on `nesso/sensors` (default 100 Hz, max
+//   200 Hz) and battery, temperatures, WiFi and system state on
+//   `nesso/system` (default and max 1 Hz).
 // * Display: swipe left/right between the sensors and system screens; swipe
 //   up/down to pick that topic's publish rate (saved across reboots).
 //
@@ -30,8 +32,8 @@
 #include <atomic>
 
 const char *AGENT_NAME = "nesso_n1"; // section looked up in mads.ini
-const char *SENSORS_TOPIC = "n1_sensors";
-const char *SYSTEM_TOPIC = "n1_system";
+const char *SENSORS_TOPIC = "nesso/sensors";
+const char *SYSTEM_TOPIC = "nesso/system";
 #define CONFIRM_BUTTON KEY1 // the yellow one
 #define NEXT_BUTTON KEY2    // moves the highlight in WiFi setup
 
@@ -39,8 +41,16 @@ NessoDisplay display;
 NessoTouch touch;
 NessoGestures gestures(touch);
 NessoWiFiManager wifi(display, touch);
-Ui ui(display);
+Ui ui(display, SENSORS_TOPIC, SYSTEM_TOPIC);
 Mads::Agent agent;
+
+// The broker in use, and how it was found (reported on nesso/system).
+const char *g_broker = "";
+char g_broker_ip[16] = "";
+uint16_t g_broker_port = 0;
+const char *g_broker_via = "none";
+
+constexpr uint32_t CATCH_UP_US = 20000; // lateness made up before skipping
 
 // Publish rates in mHz, written by the UI and read by the publisher task.
 std::atomic<uint32_t> g_sensors_mhz{100000}, g_system_mhz{1000};
@@ -93,9 +103,11 @@ void publisher(void *) {
         ++sent_in_window;
       else
         ++failures;
-      // Behind by more than a period (a stalled publish): skip, don't burst.
+      // Catch up on small delays, so the average rate holds even when a
+      // publish takes most of a period; after a real stall (WiFi airtime,
+      // reconnect) skip ahead instead of bursting the backlog.
       next_s += period_s;
-      if (int32_t(micros() - next_s) > int32_t(period_s))
+      if (int32_t(micros() - next_s) > int32_t(max(period_s, CATCH_UP_US)))
         next_s = micros() + period_s;
       portENTER_CRITICAL(&g_mux);
       g_sensors = s;
@@ -114,6 +126,9 @@ void publisher(void *) {
       pub["system_hz"] = g_system_mhz / 1000.0f;
       pub["sensors_sent_hz"] = roundf(sent_hz * 10) / 10;
       pub["failures"] = failures;
+      pub["broker"] = g_broker;
+      pub["port"] = g_broker_port;
+      pub["via"] = g_broker_via;
       if (!agent.publish(doc, SYSTEM_TOPIC))
         ++failures;
       next_y += period_y;
@@ -138,6 +153,53 @@ void publisher(void *) {
   }
 }
 
+// A few centred lines on a cleared screen.
+void notice(uint16_t color, const char *l1, const char *l2 = nullptr,
+            const char *l3 = nullptr) {
+  display.fillScreen(TFT_BLACK);
+  display.setFont(&fonts::Font2);
+  display.setTextDatum(textdatum_t::middle_center);
+  display.setTextColor(color);
+  const char *lines[3] = {l1, l2, l3};
+  for (int i = 0; i < 3; ++i)
+    if (lines[i])
+      display.drawString(lines[i], 120, 40 + 24 * i);
+  display.setTextDatum(textdatum_t::top_left);
+}
+
+// The room first, if one is set; then the stored address. Without either the
+// agent starts with no broker and the status dot stays red.
+void find_broker() {
+  const char *room = wifi.setting("room");
+  const char *address = wifi.setting("address");
+  g_broker_port = atoi(wifi.setting("port"));
+  if (*room) {
+    notice(TFT_WHITE, "Looking for MADS room", room);
+    Mads::BrokerInfo b;
+    if (Mads::discover_broker(room, b)) {
+      if (!b.encrypted) {
+        strlcpy(g_broker_ip, b.ip, sizeof(g_broker_ip));
+        g_broker = g_broker_ip;
+        g_broker_port = b.settings_port;
+        g_broker_via = "room";
+        return;
+      }
+      notice(TFT_ORANGE, "The broker in this room runs", "CURVE, which this sketch", "does not use.");
+    } else {
+      notice(TFT_ORANGE, "No broker advertising room", room);
+    }
+    delay(2000);
+  }
+  if (*address) {
+    g_broker = address; // may be a host name: keep the setting's own string
+    g_broker_via = "address";
+    return;
+  }
+  notice(TFT_ORANGE, "No MADS broker for this network.",
+         "Hold yellow at boot, run nesso-wifi", "and set a room or an address.");
+  delay(5000);
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0); // don't stall when no terminal is reading USB
@@ -147,7 +209,9 @@ void setup() {
   touch.begin();
   wifi.set_buttons(CONFIRM_BUTTON, NEXT_BUTTON);
   wifi.set_logo(MADS_LOGO_PNG, sizeof(MADS_LOGO_PNG));
-  wifi.add_setting("address", "MADS broker address"); // required: no default
+  // All optional; the sketch wants a room or an address (see find_broker).
+  wifi.add_setting("room", "MADS discovery room (blank: none)");
+  wifi.add_setting("address", "MADS broker address (blank: none)");
   wifi.add_setting("port", "MADS broker settings port", "9092");
   wifi.begin(); // returns once connected
 
@@ -156,32 +220,22 @@ void setup() {
   load_rates();
   ui.begin();
   SystemSample y;
-  read_system(y); // so the first n1_system publish is not all zeros
+  read_system(y); // so the first nesso/system publish is not all zeros
   g_system = y;
 
-  const char *broker = wifi.setting("address");
-  const uint16_t port = atoi(wifi.setting("port"));
-  display.fillScreen(TFT_BLACK);
-  display.setFont(&fonts::Font2);
-  if (*broker) {
-    display.drawString("Joining MADS broker", 8, 50);
-    display.drawString(broker, 8, 70);
-  } else {
-    // Possible for a network saved before settings existed, or picked on
-    // screen: nesso-wifi has not been asked for an address yet.
-    display.setTextColor(TFT_ORANGE);
-    display.drawString("No broker address for this network.", 8, 40);
-    display.drawString("Hold yellow at boot, then run", 8, 64);
-    display.drawString("nesso-wifi and edit the network.", 8, 82);
-    delay(5000);
-  }
+  find_broker();
+  char line[48];
+  snprintf(line, sizeof(line), "%s:%u", g_broker, g_broker_port);
+  if (*g_broker)
+    notice(TFT_WHITE, "Joining MADS broker", line,
+           strcmp(g_broker_via, "room") == 0 ? "found by room" : nullptr);
   // Settings fetch can fail if the broker is not up yet; publish() keeps
   // retrying, so carry on either way.
-  agent.begin(wifi.ssid(), wifi.password(), broker, port, AGENT_NAME,
-              SENSORS_TOPIC);
-  Serial.printf("WiFi %s, IP %s, broker %s:%u, IMU %s\n", wifi.ssid(),
-                WiFi.localIP().toString().c_str(), broker, port,
-                imu_ok ? "ok" : "FAILED");
+  agent.begin(wifi.ssid(), wifi.password(), g_broker, g_broker_port,
+              AGENT_NAME, SENSORS_TOPIC);
+  Serial.printf("WiFi %s, IP %s, broker %s:%u via %s, IMU %s\n", wifi.ssid(),
+                WiFi.localIP().toString().c_str(), g_broker, g_broker_port,
+                g_broker_via, imu_ok ? "ok" : "FAILED");
 
   xTaskCreate(publisher, "publisher", 8192, nullptr, 2, nullptr);
 }

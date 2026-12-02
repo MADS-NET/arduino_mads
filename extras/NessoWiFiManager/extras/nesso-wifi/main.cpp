@@ -157,10 +157,10 @@ struct Network {
   int auth; // 0 open, 1 personal, 2 enterprise
 };
 
-// A per-network setting declared by the sketch running on the Nesso. An empty
-// fallback means the setting is required.
+// A per-network setting declared by the sketch running on the Nesso.
 struct Setting {
   std::string key, label, fallback;
+  bool required = false;
 };
 using Settings = std::map<std::string, std::string>;
 
@@ -297,8 +297,10 @@ std::optional<std::vector<SavedNetwork>> fetch_saved(Session &s) {
 
 // Reads the declared settings; an empty schema disables every settings prompt.
 void read_schema(Session &s) {
-  for (auto &e : Json::parse(s.read(SchemaUuid)))
-    s.schema.push_back({e.at(0), e.at(1), e.at(2)});
+  for (auto &e : Json::parse(s.read(SchemaUuid))) {
+    bool required = e.size() > 3 && e.at(3).is_boolean() && e.at(3).get<bool>();
+    s.schema.push_back({e.at(0), e.at(1), e.at(2), required});
+  }
 }
 
 // The value in effect for a setting, and whether it is the fallback.
@@ -408,7 +410,7 @@ int manage_saved(Session &s, const cxxopts::ParseResult &opt,
     if (!check_keys(s, sets))
       return 1;
     for (auto &d : s.schema) // an empty value resets to the default
-      if (d.fallback.empty() && sets.count(d.key) && sets.at(d.key).empty()) {
+      if (d.required && sets.count(d.key) && sets.at(d.key).empty()) {
         fail("Setting '{}' ({}) is required and cannot be reset.", d.key,
              d.label);
         return 1;
@@ -443,14 +445,13 @@ bool edit_saved(Session &s, const SavedNetwork &net) {
   Settings changes;
   for (auto &d : s.schema) {
     auto [cur, dflt] = effective(d, net.settings);
-    bool required = d.fallback.empty();
     for (;;) {
       auto a = read_line(fmt::format("{} [{}]: ", d.label, cur));
       if (!a)
         return false;
-      if (a->empty() && cur.empty()) {
+      if (a->empty() && cur.empty() && d.required) {
         fail("'{}' is required.", d.label);
-      } else if (*a == "-" && required) {
+      } else if (*a == "-" && d.required) {
         fail("'{}' is required and cannot be reset.", d.label);
       } else {
         if (*a == "-" && !dflt)
@@ -520,7 +521,8 @@ void print_networks(const std::vector<Network> &nets) {
 }
 
 // Prompts each declared setting for `ssid`; Enter keeps the current value
-// (stored on the Nesso, else the fallback), which must end up non-empty.
+// (stored on the Nesso, else the fallback). Required settings must end up
+// non-empty; optional ones may be left empty.
 std::optional<Settings> ask_settings(Session &s, const std::string &ssid) {
   Settings out;
   if (s.schema.empty())
@@ -534,7 +536,7 @@ std::optional<Settings> ask_settings(Session &s, const std::string &ssid) {
       if (!a)
         return std::nullopt;
       std::string v = a->empty() ? cur : *a;
-      if (!v.empty()) {
+      if (!v.empty() || !d.required) {
         out[d.key] = v;
         break;
       }
@@ -627,14 +629,14 @@ int join_ssid(Session &s, const cxxopts::ParseResult &opt,
   auto ssid = opt["ssid"].as<std::string>();
   Settings stored;
   if (std::any_of(s.schema.begin(), s.schema.end(),
-                  [](auto &d) { return d.fallback.empty(); })) {
+                  [](auto &d) { return d.required; })) {
     auto saved = fetch_saved(s);
     if (!saved)
       return 1;
     stored = stored_settings(*saved, ssid);
   }
   for (auto &d : s.schema) {
-    if (!d.fallback.empty())
+    if (!d.required)
       continue;
     auto it = sets.find(d.key);
     if ((it != sets.end() ? it->second : effective(d, stored).first).empty()) {

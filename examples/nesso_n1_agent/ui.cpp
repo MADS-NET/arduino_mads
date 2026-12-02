@@ -196,13 +196,14 @@ void Ui::draw_picker(float current) {
   const bool sensors = _screen == Screen::sensors;
   const float *rates = sensors ? SENSOR_RATES : SYSTEM_RATES;
   const int n = sensors ? N_SENSOR : N_SYSTEM;
-  char buf[24];
+  char buf[48]; // topic names can be long
 
   g.setTextDatum(textdatum_t::middle_center);
   g.setFont(&fonts::Font2);
   g.setTextColor(DIM);
-  g.drawString(sensors ? "n1_sensors publish rate" : "n1_system publish rate",
-               W / 2, 32);
+  snprintf(buf, sizeof(buf), "%s publish rate",
+           sensors ? _sensors_topic : _system_topic);
+  g.drawString(buf, W / 2, 32);
   if (_choice > 0) {
     hz_text(buf, sizeof(buf), rates[_choice - 1]);
     g.drawString(buf, W / 2, 50);

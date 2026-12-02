@@ -107,8 +107,8 @@ address of a server that differs between the lab and home. It declares the
 keys before `begin()`:
 
 ```cpp
-wifi.add_setting("address", "MADS broker address");      // required
-wifi.add_setting("port", "MADS broker settings port", "9092");
+wifi.add_setting("address", "Server address", "", true);  // required
+wifi.add_setting("port", "Server port", "9092");            // optional
 wifi.begin();
 const char *host = wifi.setting("address");  // for the network joined
 uint16_t port = atoi(wifi.setting("port"));
@@ -117,8 +117,8 @@ uint16_t port = atoi(wifi.setting("port"));
 The library never interprets them: values are strings, at most 63 bytes, and
 at most 255 bytes of JSON per network. `nesso-wifi` reads the declarations from
 the device, asks for each one when adding a network (offering the stored value
-or the default, and insisting on required ones, i.e. those with an empty
-default), and can edit them later without the password. A network picked on
+or the default, and insisting on a value for the required ones), and can edit
+them later without the password. An optional setting may be left empty. A network picked on
 the display keeps the settings stored with it; a key with nothing stored
 returns its default.
 
@@ -144,7 +144,7 @@ them with `set_buttons()`. The display must be begun and set to
 | `void set_buttons(ExpanderPin confirm, ExpanderPin next)` | Choose the two buttons. |
 | `void set_boot_window(uint32_t ms)` | Boot window length, default 2000. |
 | `void set_connect_timeout(uint32_t ms)` | Per-attempt timeout, default 15000. |
-| `bool add_setting(const char *key, const char *label, const char *fallback = "")` | Declares a per-network setting (before `begin()`); empty fallback = required. Fails past 8 settings, for an empty key or one over 15 bytes, or if the list would not fit one BLE read. The strings must outlive the object. |
+| `bool add_setting(const char *key, const char *label, const char *fallback = "", bool required = false)` | Declares a per-network setting (before `begin()`); `nesso-wifi` refuses an empty value for a required one. Fails past 8 settings, for an empty key or one over 15 bytes, or if the list would not fit one BLE read. The strings must outlive the object. |
 | `const char *setting(const char *key) const` | The value for the network in use, else its fallback; `""` if undeclared. Valid after `begin()`; the pointer stays valid. |
 | `void set_logo(const uint8_t *png, size_t len)` | PNG drawn centred at the top of the boot screen instead of the title, scaled to fit 60 px of height. The data must outlive the object. |
 | `static constexpr size_t MAX_NETWORKS` | 20 (also `MAX_SETTINGS` 8, `VALUE_MAX` 64, `SETTINGS_MAX` 256). |
@@ -282,10 +282,10 @@ PSK), 2 enterprise. Entries are sorted by RSSI, strongest first, one per SSID,
 hidden SSIDs excluded, and the array is cut so the text stays within 512 bytes.
 The value is `[]` until the first scan completes.
 
-**SCHEMA**: the settings the sketch declared, `[[key, label, default], ...]`,
-e.g. `[["address","MADS broker address",""],["port","MADS broker settings port","9092"]]`;
-`[]` when there are none. An empty default marks a required setting; the device
-does not enforce that, clients should.
+**SCHEMA**: the settings the sketch declared, `[[key, label, default, required], ...]`,
+e.g. `[["room","MADS discovery room","",false],["port","MADS broker settings port","9092",false]]`;
+`[]` when there are none. The device does not enforce `required`; clients
+should.
 
 **SETTINGS**: `{"ssid":"Home","settings":{"address":"10.0.0.9"}}` edits a saved
 network without its password. Given keys are merged in; `""` removes a stored

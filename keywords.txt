@@ -11,6 +11,7 @@ Transport	KEYWORD1
 WifiTransport	KEYWORD1
 ZmtpSession	KEYWORD1
 TomlScan	KEYWORD1
+BrokerInfo	KEYWORD1
 
 #######################################
 # Methods and Functions (KEYWORD2)
@@ -23,3 +24,4 @@ publish	KEYWORD2
 poll	KEYWORD2
 connected	KEYWORD2
 timecode_fps	KEYWORD2
+discover_broker	KEYWORD2

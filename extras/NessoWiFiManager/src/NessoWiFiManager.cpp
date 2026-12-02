@@ -226,11 +226,11 @@ void NessoWiFiManager::update(size_t i, const Network &entry) {
 // Per-network settings
 
 bool NessoWiFiManager::add_setting(const char *key, const char *label,
-                                   const char *fallback) {
+                                   const char *fallback, bool required) {
   if (_n_declared == MAX_SETTINGS || !key || !*key || strlen(key) > 15 ||
       strlen(fallback) >= VALUE_MAX)
     return false;
-  _declared[_n_declared++] = {key, label ? label : key, fallback};
+  _declared[_n_declared++] = {key, label ? label : key, fallback, required};
   JsonDocument doc;
   schema_json(doc);
   if (measureJson(doc) > ATT_MAX) { // must fit one BLE attribute
@@ -254,6 +254,7 @@ void NessoWiFiManager::schema_json(JsonDocument &doc) const {
     e.add(_declared[i].key);
     e.add(_declared[i].label);
     e.add(_declared[i].fallback);
+    e.add(_declared[i].required);
   }
 }
 

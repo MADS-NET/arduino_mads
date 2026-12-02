@@ -57,6 +57,11 @@ $(shell mkdir -p $(BUILD))
 TOML_SRCS := test_toml_scan.cpp $(SRC_DIR)/toml_scan.cpp
 TOML_BIN  := $(BUILD)/test_toml_scan
 
+DISCOVERY_SRCS := test_discovery.cpp $(SRC_DIR)/discovery.cpp
+DISCOVERY_BIN  := $(BUILD)/test_discovery
+$(DISCOVERY_BIN): $(DISCOVERY_SRCS) $(SRC_DIR)/discovery.hpp
+	$(CXX) $(CXXFLAGS) $(DISCOVERY_SRCS) -o $@ $(LDFLAGS)
+
 $(TOML_BIN): $(TOML_SRCS) $(SRC_DIR)/toml_scan.hpp
 	$(CXX) $(CXXFLAGS) -I$(SRC_DIR)/.. $(TOML_SRCS) -o $@ $(LDFLAGS)
 
@@ -314,11 +319,13 @@ endif
 esp32-guards:
 	@bash ./esp32_guards.sh $(CXX)
 
-all: $(TOML_BIN) $(ZMTP_BIN) $(if $(HAVE_WIFI_TEST),$(WIFI_BIN)) $(if $(HAVE_CRYPTO_TEST),$(CRYPTO_BIN)) $(if $(HAVE_ENTROPY_TEST),$(ENTROPY_BIN) $(ENTROPY_DETERM_BIN)) $(if $(HAVE_CURVE_HS_TEST),$(CURVE_HS_BIN)) $(if $(HAVE_CURVE_GOLD_TEST),$(CURVE_GOLD_BIN)) $(if $(HAVE_CURVE_MSG_TEST),$(CURVE_MSG_BIN)) $(if $(HAVE_CURVE_AGENT_TEST),$(CURVE_AGENT_BIN)) $(if $(HAVE_ESP32_TEST),$(ESP32_BIN))
+all: $(TOML_BIN) $(DISCOVERY_BIN) $(ZMTP_BIN) $(if $(HAVE_WIFI_TEST),$(WIFI_BIN)) $(if $(HAVE_CRYPTO_TEST),$(CRYPTO_BIN)) $(if $(HAVE_ENTROPY_TEST),$(ENTROPY_BIN) $(ENTROPY_DETERM_BIN)) $(if $(HAVE_CURVE_HS_TEST),$(CURVE_HS_BIN)) $(if $(HAVE_CURVE_GOLD_TEST),$(CURVE_GOLD_BIN)) $(if $(HAVE_CURVE_MSG_TEST),$(CURVE_MSG_BIN)) $(if $(HAVE_CURVE_AGENT_TEST),$(CURVE_AGENT_BIN)) $(if $(HAVE_ESP32_TEST),$(ESP32_BIN))
 
 test: all
 	@echo "--- test_toml_scan ---"
 	$(TOML_BIN)
+	@echo "--- test_discovery ---"
+	$(DISCOVERY_BIN)
 	@echo "--- test_zmtp_null ---"
 	$(ZMTP_BIN)
 ifneq ($(HAVE_WIFI_TEST),)

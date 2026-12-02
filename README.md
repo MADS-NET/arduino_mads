@@ -46,6 +46,7 @@ Internals, measurements and maintenance notes live in
 - [Boards](#boards)
 - [Publishing](#publishing)
 - [Receiving](#receiving)
+- [Finding the broker by room](#finding-the-broker-by-room)
 - [Per-agent settings](#per-agent-settings)
 - [Encrypted connections](#encrypted-connections)
 - [How fast can it publish?](#how-fast-can-it-publish)
@@ -144,21 +145,28 @@ self-contained MADS sensor node:
   you pick a network and type the password, and it can list or forget the
   saved ones. Saved networks can also be chosen on the display with up/down
   swipes and the yellow button.
-* **Broker address and port stored with each network**, so nothing is
-  hard-coded and a board moved between lab and home finds the right broker.
-  `nesso-wifi` asks for them when adding a network (the sketch declares them,
-  the CLI stays generic) and edits them later:
-  `nesso-wifi --edit <SSID> --set address=10.0.0.9`.
-* **`n1_sensors`**, up to 100 Hz: accelerometer (g), gyroscope (deg/s), and
+* **The broker is found per network**, so nothing is hard-coded and a board
+  moved between lab and home finds the right one. Each saved network can
+  carry a discovery **room** (see [Finding the broker by
+  room](#finding-the-broker-by-room)), an **address** and port, or both: the
+  room is tried first, the address is the fallback. `nesso-wifi` asks for
+  them when adding a network (the sketch declares them, the CLI stays
+  generic) and edits them later: `nesso-wifi --edit <SSID> --set room=lab`.
+  `nesso/system` reports which broker was used and how it was found.
+* **`nesso/sensors`**, 100 Hz by default, up to 200 Hz: accelerometer (`acc`, g) and gyroscope
+  (`gyr`, deg/s) as `[x, y, z]` arrays, and
   raw readings of the D1-D3 and Grove pins.
-* **`n1_system`**, up to 1 Hz: battery (voltage, current, charge, capacity,
+* **`nesso/system`**, up to 1 Hz: battery (voltage, current, charge, capacity,
   time to empty/full, health, charging state, USB power), chip, IMU and
   gauge temperatures, WiFi and memory.
 * **Display**: swipe left/right between a sensors and a system screen;
   swipe up/down to pick that topic's publish rate, saved across reboots.
 
-Measured on the board: 99.97 Hz on `n1_sensors` (2999 messages in 30 s,
-longest interval 15 ms) together with 1 Hz on `n1_system`.
+Measured on the board, alongside 1 Hz on `nesso/system`: 99.97 Hz on
+`nesso/sensors` at the 100 Hz setting (2999 messages in 30 s, longest interval
+15 ms), and 200.2 Hz at 200 Hz (median interval 5 ms, 99% within 8 ms). A
+sample costs about 4.2 ms (1 ms reading, 3 ms `publish()`), so 400 Hz with one
+message per sample is out of reach; it would need several samples per message.
 
 It needs the `Arduino_Nesso_N1` library and the NessoWiFiManager folder:
 
@@ -229,6 +237,25 @@ published in that window is dropped, not queued. Measured at roughly 1.6–1.8 s
 against a local broker, so don't publish once and expect it straight back.
 
 Receiving blobs is not supported; `poll()` handles JSON messages only.
+
+## Finding the broker by room
+
+A `mads broker` advertises itself once a second with a UDP broadcast on port
+39092, tagged with a room name (`mads` unless configured otherwise). A board
+on the same network segment can find it by room instead of by address:
+
+```cpp
+Mads::BrokerInfo broker;
+if (Mads::discover_broker("mads", broker)) {      // listens up to 3 s
+  agent.begin(ssid, pass, broker.ip, broker.settings_port, "my_agent", "sensors");
+}
+```
+
+`broker.encrypted` says whether it runs `--crypto`, so needs keys (see below);
+`broker.version` is its MADS version. Pass `""` as the room to take the first
+broker heard. Broadcasts do not cross routers, so a broker on another subnet
+needs its address. The lookup happens once: if the broker later comes back on
+a different address, the board keeps the old one until it restarts.
 
 ## Per-agent settings
 
@@ -457,6 +484,13 @@ Verified end to end on real hardware — an UNO R4 WiFi against an unmodified
 Verified against a real broker, but from a desktop build rather than the
 board: the SUB/`poll()` path, subscription replay after reconnect, and blob
 publishing (including the >255-byte large-frame path).
+
+Finding the broker by room, on a Nesso N1 against `mads broker` v3.0.0: the
+board found the broker by room `mads` at the address on its own subnet, fell
+back to the stored address when the room was not advertised, and reported no
+broker when it had neither. The desktop suite checks the parser against a
+captured advertisement and the matching rules (exact room, sender must be the
+advertised `ip`). Not tried on the UNO R4.
 
 Not yet exercised on hardware: blob publishing from the board, and the
 optional SUB silence watchdog.

@@ -67,12 +67,13 @@ public:
   const char *password() const { return _current.pass; }
 
   /// Declares a per-network setting, e.g. a server address. `nesso-wifi`
-  /// asks for it when adding a network and can edit it later; an empty
-  /// `fallback` makes it required. Call before begin(). The strings must
-  /// outlive this object (literals do). Fails when 8 are declared, the key is
-  /// empty or over 15 bytes, or the list would not fit one BLE read.
+  /// asks for it when adding a network and can edit it later, and will not
+  /// accept an empty value for a `required` one. Call before begin(). The
+  /// strings must outlive this object (literals do). Fails when 8 are
+  /// declared, the key is empty or over 15 bytes, or the list would not fit
+  /// one BLE read.
   bool add_setting(const char *key, const char *label,
-                   const char *fallback = "");
+                   const char *fallback = "", bool required = false);
 
   /// A declared setting's value for the network in use: what was stored with
   /// it, else the fallback; "" for an undeclared key. Valid after begin(), and
@@ -152,6 +153,7 @@ private:
 
   struct Declared {
     const char *key, *label, *fallback;
+    bool required;
   };
   Declared _declared[MAX_SETTINGS] = {};
   size_t _n_declared = 0;
