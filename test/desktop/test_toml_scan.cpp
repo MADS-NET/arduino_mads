@@ -102,11 +102,11 @@ static void test_missing_trailing_newline() {
   scan.watch_section("uno_r4");
   const char *text = "[agents]\n"
                       "frontend_address = \"tcp://*:9090\"\n"
-                      "backend_address = \"tcp://*:9091\"\n"
-                      "timecode_fps = 25";
+                      "timecode_fps = 25\n"
+                      "backend_address = \"tcp://*:9091\"";
   scan.feed(reinterpret_cast<const uint8_t *>(text), strlen(text));
-  // Without finish(), the last line ("timecode_fps = 25") is still sitting
-  // in the line buffer and must NOT have been processed yet.
+  // Without finish(), the last line (backend_address) is still sitting in
+  // the line buffer and must NOT have been processed yet.
   CHECK(!scan.done());
   scan.finish();
   CHECK(scan.done());
@@ -200,8 +200,29 @@ static void test_string_value() {
   CHECK(strcmp(exact, "lab/nesso") == 0);
 }
 
+// timecode_fps is optional: the two addresses complete the settings.
+static void test_timecode_fps_optional() {
+  const char *text = "[agents]\n"
+                     "frontend_address = \"tcp://localhost:9090\"\n"
+                     "backend_address = \"tcp://localhost:9091\"\n";
+  TomlScan scan;
+  scan.feed(reinterpret_cast<const uint8_t *>(text), strlen(text));
+  scan.finish();
+  CHECK(scan.done());
+  CHECK(scan.frontend_port() == 9090);
+  CHECK(scan.backend_port() == 9091);
+  CHECK(scan.timecode_fps() == 0); // Agent then uses its default, 25
+
+  TomlScan half; // one address alone is still not enough
+  const char *front_only = "[agents]\nfrontend_address = \"tcp://h:9090\"\n";
+  half.feed(reinterpret_cast<const uint8_t *>(front_only), strlen(front_only));
+  half.finish();
+  CHECK(!half.done());
+}
+
 int main() {
   test_basic_scan();
+  test_timecode_fps_optional();
   test_string_value();
   test_chunked_feed_matches_whole_feed();
   test_missing_trailing_newline();

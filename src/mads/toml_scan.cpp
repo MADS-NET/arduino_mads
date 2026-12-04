@@ -77,7 +77,10 @@ void TomlScan::on_line(const char *line, size_t len) {
     try_match_port(s, remaining, "frontend_address", _frontend_port);
     try_match_port(s, remaining, "backend_address", _backend_port);
     try_match_fps(s, remaining);
-    if (_frontend_port != 0 && _backend_port != 0 && _timecode_fps != 0)
+    // The two addresses are what an agent cannot do without; timecode_fps
+    // is optional (Agent falls back to 25), and requiring it left a board
+    // with a mads.ini that lacked it waiting for settings forever.
+    if (_frontend_port != 0 && _backend_port != 0)
       _done = true;
   } else if (_in_watched_section) {
     capture_entry(s, remaining);

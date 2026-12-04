@@ -353,12 +353,14 @@ void Ui::draw_mads(const MadsInfo &m) {
   };
 
   row("agent", m.agent, FG, nullptr);
-  row("room", *m.room ? m.room : "not set", *m.room ? FG : DIM, nullptr);
+  // How the broker was found goes on the room row: the broker row needs its
+  // full width for addresses like 192.168.100.200:9092.
+  const bool by_room = strcmp(m.via, "room") == 0;
+  row("room", *m.room ? m.room : "not set", *m.room ? FG : DIM,
+      *m.room ? (by_room ? "in use" : "not used") : nullptr);
   if (*m.broker) {
-    char via[16];
     snprintf(buf, sizeof(buf), "%s:%u", m.broker, m.port);
-    snprintf(via, sizeof(via), "by %s", m.via);
-    row("broker", buf, FG, via);
+    row("broker", buf, FG, nullptr);
   } else {
     row("broker", "none found", WARN, nullptr);
   }
