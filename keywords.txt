@@ -25,6 +25,7 @@ poll	KEYWORD2
 connected	KEYWORD2
 timecode_fps	KEYWORD2
 discover_broker	KEYWORD2
+list_brokers	KEYWORD2
 setting_int	KEYWORD2
 setting_int_array	KEYWORD2
 setting_string	KEYWORD2

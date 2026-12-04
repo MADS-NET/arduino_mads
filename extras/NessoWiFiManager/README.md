@@ -146,6 +146,7 @@ them with `set_buttons()`. The display must be begun and set to
 | `void set_connect_timeout(uint32_t ms)` | Per-attempt timeout, default 15000. |
 | `bool add_setting(const char *key, const char *label, const char *fallback = "", bool required = false)` | Declares a per-network setting (before `begin()`); `nesso-wifi` refuses an empty value for a required one. Fails past 8 settings, for an empty key or one over 15 bytes, or if the list would not fit one BLE read. The strings must outlive the object. |
 | `const char *setting(const char *key) const` | The value for the network in use, else its fallback; `""` if undeclared. Valid after `begin()`; the pointer stays valid. |
+| `bool set_setting(const char *key, const char *value)` | Stores a declared setting for the network in use, as `nesso-wifi --edit` would; `""` restores the fallback. `false` if the key is undeclared or the value too long. |
 | `void set_logo(const uint8_t *png, size_t len)` | PNG drawn centred at the top of the boot screen instead of the title, scaled to fit 60 px of height. The data must outlive the object. |
 | `static constexpr size_t MAX_NETWORKS` | 20 (also `MAX_SETTINGS` 8, `VALUE_MAX` 64, `SETTINGS_MAX` 256). |
 | `struct Network { char ssid[33]; char pass[65]; char settings[256]; }` | A saved network; `settings` is a JSON object or empty. |

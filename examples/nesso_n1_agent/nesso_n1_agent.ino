@@ -18,7 +18,8 @@
 //   falling ones when it goes down.
 // * Display: swipe left/right through the sensors, system and MADS screens;
 //   on the first two, swipe up/down to pick that topic's publish rate (saved
-//   across reboots). A `period` (ms) in this agent's mads.ini section forces
+//   across reboots); on the MADS screen, swipe up to pick a room among those
+//   heard on the network (saved for this network; the board restarts). A `period` (ms) in this agent's mads.ini section forces
 //   the sensors rate to the listed one nearest 1/period instead.
 //
 // Needs, besides this library: Arduino_Nesso_N1 (from Library Manager) and
@@ -325,6 +326,19 @@ void setup() {
   xTaskCreate(publisher, "publisher", 8192, nullptr, 2, nullptr);
 }
 
+void draw_ui() {
+  portENTER_CRITICAL(&g_mux);
+  const SensorSample s = g_sensors;
+  const SystemSample y = g_system;
+  const PubStats p = g_stats;
+  portEXIT_CRITICAL(&g_mux);
+  const MadsInfo m = {AGENT_NAME,         wifi.setting("room"),
+                      g_broker,           g_broker_port,
+                      g_broker_via,       g_topics_from_settings,
+                      g_period_ms};
+  ui.draw(s, y, p, m, g_sensors_mhz / 1000.0f, g_system_mhz / 1000.0f);
+}
+
 // The screen sleeps after SCREEN_TIMEOUT_MS without a touch or a press; a
 // touch or the confirm button wakes it, and that input does nothing else. On
 // the sensors and system screens the confirm button toggles it.
@@ -388,6 +402,33 @@ void loop() {
     save_rates();
   }
 
+  // Room picker (swipe up on the MADS screen): list the rooms heard on this
+  // network; a new choice is saved for this network and the board restarts
+  // into it, so the broker's own pub_topic and period apply from boot.
+  if (ui.room_scan_requested()) {
+    draw_ui(); // "Looking for MADS rooms..." before the scan blocks the loop
+    Mads::BrokerInfo heard[Ui::MAX_ROOMS];
+    const size_t n = Mads::list_brokers(heard, Ui::MAX_ROOMS);
+    RoomEntry rooms[Ui::MAX_ROOMS];
+    for (size_t k = 0; k < n; ++k) {
+      strlcpy(rooms[k].room, heard[k].room, sizeof(rooms[k].room));
+      strlcpy(rooms[k].ip, heard[k].ip, sizeof(rooms[k].ip));
+      rooms[k].encrypted = heard[k].encrypted;
+    }
+    ui.show_rooms(rooms, n, wifi.setting("room"));
+    last_activity = millis(); // the scan is not idle time
+  }
+  char room[40];
+  if (ui.room_chosen(room, sizeof(room))) {
+    if (wifi.set_setting("room", room)) {
+      notice(TFT_WHITE, "Room set to", room, "restarting...");
+      delay(1500);
+      ESP.restart();
+    }
+    notice(TFT_ORANGE, "Could not save room", room);
+    delay(2000);
+  }
+
   // Two rising tones when the broker link comes up, two falling when it drops.
   static bool was_connected = false;
   portENTER_CRITICAL(&g_mux);
@@ -414,16 +455,7 @@ void loop() {
 
   if (g_screen_on && (last_draw == 0 || millis() - last_draw >= 100)) {
     last_draw = millis();
-    portENTER_CRITICAL(&g_mux);
-    const SensorSample s = g_sensors;
-    const SystemSample y = g_system;
-    const PubStats p = g_stats;
-    portEXIT_CRITICAL(&g_mux);
-    const MadsInfo m = {AGENT_NAME,         wifi.setting("room"),
-                        g_broker,           g_broker_port,
-                        g_broker_via,       g_topics_from_settings,
-                        g_period_ms};
-    ui.draw(s, y, p, m, g_sensors_mhz / 1000.0f, g_system_mhz / 1000.0f);
+    draw_ui();
   }
   delay(15);
 }

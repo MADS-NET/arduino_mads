@@ -22,6 +22,7 @@ struct BrokerInfo {
   uint16_t settings_port; // what Agent::begin() takes
   bool encrypted;         // broker runs --crypto: needs set_crypto() keys
   char version[16];       // e.g. "v3.0.0"; empty if not advertised
+  char room[40];          // as advertised; longer names are cut to 39 chars
 };
 
 constexpr uint16_t DISCOVERY_PORT = 39092;
@@ -38,6 +39,10 @@ bool parse_advertisement(const char *json, size_t len, const char *sender_ip,
 /// packet.
 bool discover_broker(const char *room, BrokerInfo &out,
                      uint32_t timeout_ms = 3000);
+
+/// Listens for `listen_ms` and fills `out` with one broker per room heard
+/// (the first heard), in the order heard. Returns how many, at most `max`.
+size_t list_brokers(BrokerInfo *out, size_t max, uint32_t listen_ms = 3000);
 #endif
 
 } // namespace Mads

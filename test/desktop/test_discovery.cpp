@@ -38,6 +38,7 @@ int main() {
   CHECK(b.settings_port == 9092);
   CHECK(!b.encrypted);
   CHECK(std::strcmp(b.version, "v3.0.0") == 0);
+  CHECK(std::strcmp(b.room, "mads") == 0);
   CHECK(parse(kReal, "192.168.139.3", "", b));
   CHECK(parse(kReal, "192.168.139.3", nullptr, b));
 
@@ -68,6 +69,13 @@ int main() {
               "\"ports\":{\"settings\":9192}}",
               "10.0.0.5", "lab", b));
   CHECK(b.encrypted && b.settings_port == 9192 && b.version[0] == '\0');
+
+  // A room name longer than BrokerInfo::room is matched whole, then cut.
+  CHECK(parse("{\"ip\":\"10.0.0.5\",\"ports\":{\"settings\":9092},"
+              "\"room\":\"a-room-name-well-over-forty-characters-long\"}",
+              "10.0.0.5", "a-room-name-well-over-forty-characters-long", b));
+  CHECK(std::strlen(b.room) == sizeof(b.room) - 1);
+  CHECK(std::strcmp(b.room, "a-room-name-well-over-forty-characters-") == 0);
 
   // Truncated datagram: len shorter than the text.
   CHECK(!Mads::parse_advertisement(kReal, 40, "192.168.139.3", "mads", b));

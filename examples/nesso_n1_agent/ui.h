@@ -1,5 +1,6 @@
 // Three screens (sensors, system, MADS), cycled by swiping left/right. On the
-// first two, swiping up/down opens the publish-rate picker for that topic.
+// first two, swiping up/down opens the publish-rate picker for that topic; on
+// the MADS screen, swiping up opens the room picker.
 #pragma once
 
 #include "telemetry.h"
@@ -16,6 +17,13 @@ constexpr float SYSTEM_RATES[] = {1, 0.5f, 0.2f, 0.1f};
 
 /// The SENSOR_RATES entry closest to `hz` (by absolute difference).
 float nearest_sensor_rate(float hz);
+
+/// One MADS room heard on the network, for the room picker.
+struct RoomEntry {
+  char room[40];
+  char ip[16];    // the broker's address; "" for the current room, unheard
+  bool encrypted; // runs --crypto: this sketch cannot use it
+};
 
 /// What the MADS screen shows; filled in by the sketch.
 struct MadsInfo {
@@ -38,8 +46,18 @@ public:
 
   void begin() { _canvas.createSprite(240, 135); }
 
-  /// True while the rate picker is open (the confirm button then saves).
-  bool picking() const { return _picking; }
+  /// True while a picker is open (the confirm button then chooses).
+  bool picking() const { return _picking || _room_mode != RoomMode::off; }
+
+  // The room picker. The UI does no networking: it asks for a scan, the
+  // sketch hands it the rooms heard, and takes back the one chosen.
+  static constexpr int MAX_ROOMS = 8;
+  /// True once each time the user opens the room picker: scan now.
+  bool room_scan_requested();
+  /// The scan's result; `current` is this network's room setting ("" none).
+  void show_rooms(const RoomEntry *rooms, int n, const char *current);
+  /// True once when the user confirms a room other than the current one.
+  bool room_chosen(char *out, size_t cap);
 
   /// While true (the broker sets `period`), the sensors picker only explains.
   void lock_sensors_rate(bool locked) { _sensors_locked = locked; }
@@ -62,6 +80,7 @@ private:
   void draw_picker(float current);
   void draw_locked_picker(float current, uint32_t period_ms);
   void draw_mads(const MadsInfo &m);
+  void draw_rooms();
 
   lgfx::LGFX_Device &_display;
   lgfx::LGFX_Sprite _canvas;
@@ -69,5 +88,11 @@ private:
   Screen _screen = Screen::sensors;
   bool _picking = false;
   bool _sensors_locked = false;
+  enum class RoomMode { off, scanning, list };
+  RoomMode _room_mode = RoomMode::off;
+  bool _room_scan_request = false, _room_choice_ready = false;
+  RoomEntry _rooms[MAX_ROOMS + 1]; // + the current room if it was not heard
+  int _n_rooms = 0, _room_sel = 0, _room_scroll = 0;
+  char _room_current[40] = "";
   int _choice = 0;
 };

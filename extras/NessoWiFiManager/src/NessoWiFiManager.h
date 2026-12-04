@@ -80,6 +80,12 @@ public:
   /// the pointer stays valid (safe to keep, as Mads::Agent::begin does).
   const char *setting(const char *key) const;
 
+  /// Stores a declared setting for the network in use, as nesso-wifi would;
+  /// "" puts it back to its fallback. Takes effect at once for setting().
+  /// False for an undeclared key, a value of 64 bytes or more, or when the
+  /// network's settings would exceed 255 bytes of JSON. Call after begin().
+  bool set_setting(const char *key, const char *value);
+
   /// BLE name advertised in setup mode: "Nesso-" + last 2 bytes of the MAC.
   const char *device_name() const { return _device_name; }
 

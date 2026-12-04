@@ -175,7 +175,12 @@ self-contained MADS sensor node:
   MADS. On the first two, swipe up/down to pick that topic's publish rate,
   saved across reboots. The MADS screen shows the agent name, room, broker
   address and how it was found, the topics (in the accent colour when
-  `pub_topic` set them), and whether the broker sets the rate. The
+  `pub_topic` set them), and whether the broker sets the rate. Swiping up on
+  the MADS screen lists the rooms heard on the network (3 s of listening),
+  with the current one marked: choose one with up/down swipes and the yellow
+  button, and it is saved for this WiFi network and the board restarts into
+  it. No `nesso-wifi` needed when the WiFi is right but the room is not.
+  Rooms whose broker runs `--crypto` are shown but cannot be chosen. The
   screen sleeps after 30 s without a touch or a button press; a touch or the
   yellow button wakes it, without doing anything else. On the two main
   screens the yellow button toggles it. On battery this measured 130 mA with
@@ -288,8 +293,15 @@ if (Mads::discover_broker("mads", broker)) {      // listens up to 3 s
 ```
 
 `broker.encrypted` says whether it runs `--crypto`, so needs keys (see below);
-`broker.version` is its MADS version. Pass `""` as the room to take the first
-broker heard. Broadcasts do not cross routers, so a broker on another subnet
+`broker.version` is its MADS version, `broker.room` its room. Pass `""` as the
+room to take the first broker heard. To see every room on the network:
+
+```cpp
+Mads::BrokerInfo found[8];
+size_t n = Mads::list_brokers(found, 8);           // listens 3 s
+for (size_t i = 0; i < n; ++i) Serial.println(found[i].room);
+```
+ Broadcasts do not cross routers, so a broker on another subnet
 needs its address. The lookup happens once: if the broker later comes back on
 a different address, the board keeps the old one until it restarts.
 

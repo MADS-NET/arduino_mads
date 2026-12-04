@@ -30,6 +30,44 @@ void duration_text(char *buf, size_t n, uint32_t minutes) {
 
 } // namespace
 
+bool Ui::room_scan_requested() {
+  const bool r = _room_scan_request;
+  _room_scan_request = false;
+  return r;
+}
+
+void Ui::show_rooms(const RoomEntry *rooms, int n, const char *current) {
+  strlcpy(_room_current, current, sizeof(_room_current));
+  _n_rooms = 0;
+  _room_sel = 0;
+  bool heard = false;
+  for (int i = 0; i < n && i < MAX_ROOMS; ++i) {
+    _rooms[_n_rooms] = rooms[i];
+    if (strcmp(rooms[i].room, current) == 0) {
+      heard = true;
+      _room_sel = _n_rooms;
+    }
+    ++_n_rooms;
+  }
+  if (*current && !heard) { // keep it on the list, flagged as not heard
+    RoomEntry &e = _rooms[_n_rooms];
+    strlcpy(e.room, current, sizeof(e.room));
+    e.ip[0] = '\0';
+    e.encrypted = false;
+    _room_sel = _n_rooms++;
+  }
+  _room_scroll = 0;
+  _room_mode = RoomMode::list;
+}
+
+bool Ui::room_chosen(char *out, size_t cap) {
+  if (!_room_choice_ready)
+    return false;
+  _room_choice_ready = false;
+  strlcpy(out, _rooms[_room_sel].room, cap);
+  return true;
+}
+
 float nearest_sensor_rate(float hz) {
   return SENSOR_RATES[nearest(SENSOR_RATES, N_SENSOR, hz)];
 }
@@ -41,14 +79,37 @@ bool Ui::handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,
   const float *rates = sensors ? SENSOR_RATES : SYSTEM_RATES;
   const int n = sensors ? N_SENSOR : N_SYSTEM;
 
+  if (_room_mode == RoomMode::scanning)
+    return false; // the scan blocks the loop anyway
+  if (_room_mode == RoomMode::list) {
+    // As in WiFi setup: swipes move the highlight, yellow switches.
+    if (g == G::swipe_up && _room_sel > 0)
+      --_room_sel;
+    else if (g == G::swipe_down && _room_sel < _n_rooms - 1)
+      ++_room_sel;
+    else if (g == G::swipe_left || g == G::swipe_right)
+      _room_mode = RoomMode::off;
+    else if (confirm && _n_rooms > 0) {
+      const RoomEntry &e = _rooms[_room_sel];
+      if (e.encrypted)
+        return false; // cannot be used: stay on the list
+      _room_choice_ready = strcmp(e.room, _room_current) != 0;
+      _room_mode = RoomMode::off;
+    }
+    return false;
+  }
+
   if (!_picking) {
     const int i = int(_screen);
     if (g == G::swipe_left)
       _screen = Screen((i + 1) % SCREENS);
     else if (g == G::swipe_right)
       _screen = Screen((i + SCREENS - 1) % SCREENS);
-    else if ((g == G::swipe_up || g == G::swipe_down) &&
-             _screen != Screen::mads) {
+    else if (g == G::swipe_up && _screen == Screen::mads) {
+      _room_mode = RoomMode::scanning;
+      _room_scan_request = true;
+    } else if ((g == G::swipe_up || g == G::swipe_down) &&
+               _screen != Screen::mads) {
       _picking = true;
       _choice = nearest(rates, n, sensors ? sensors_hz : system_hz);
     }
@@ -90,6 +151,8 @@ void Ui::draw(const SensorSample &s, const SystemSample &y, const PubStats &p,
     draw_sensors(s, p);
   else if (_screen == Screen::system)
     draw_system(y);
+  else if (_room_mode != RoomMode::off)
+    draw_rooms();
   else
     draw_mads(m);
   _canvas.pushSprite(0, 0);
@@ -311,4 +374,49 @@ void Ui::draw_mads(const MadsInfo &m) {
   } else {
     row("rate", "set on this Nesso", DIM, nullptr);
   }
+}
+
+void Ui::draw_rooms() {
+  auto &g = _canvas;
+  g.setFont(&fonts::Font2);
+  if (_room_mode == RoomMode::scanning || _n_rooms == 0) {
+    g.setTextDatum(textdatum_t::middle_center);
+    g.setTextColor(FG);
+    g.drawString(_room_mode == RoomMode::scanning ? "Looking for MADS rooms..."
+                                                  : "No rooms heard here",
+                 W / 2, 62);
+    g.setTextColor(DIM);
+    g.drawString(_room_mode == RoomMode::scanning
+                     ? "listening for 3 s"
+                     : "left/right: back",
+                 W / 2, 84);
+    return;
+  }
+
+  constexpr int Y0 = 26, ROW = 20, ROWS = 4;
+  if (_room_sel < _room_scroll)
+    _room_scroll = _room_sel;
+  if (_room_sel >= _room_scroll + ROWS)
+    _room_scroll = _room_sel - ROWS + 1;
+  for (int r = 0; r < ROWS && _room_scroll + r < _n_rooms; ++r) {
+    const int i = _room_scroll + r, y = Y0 + r * ROW;
+    const RoomEntry &e = _rooms[i];
+    const bool sel = i == _room_sel;
+    if (sel)
+      g.fillRoundRect(2, y - 1, W - 4, ROW - 2, 3, ACCENT);
+    if (strcmp(e.room, _room_current) == 0) // the room this network uses
+      g.fillCircle(9, y + 8, 3, sel ? TFT_BLACK : GOOD);
+    g.setTextDatum(textdatum_t::top_left);
+    g.setTextColor(sel ? TFT_BLACK : FG);
+    g.drawString(e.room, 18, y + 1);
+    g.setTextDatum(textdatum_t::top_right);
+    g.setTextColor(sel ? TFT_BLACK : e.ip[0] && !e.encrypted ? DIM : WARN);
+    g.drawString(e.encrypted ? "CURVE" : e.ip[0] ? e.ip : "not heard", W - 8,
+                 y + 1);
+  }
+  g.setFont(&fonts::Font0);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.setTextColor(DIM);
+  g.drawString("up/down: choose   yellow: switch", W / 2, 116);
+  g.drawString("left/right: back", W / 2, 127);
 }

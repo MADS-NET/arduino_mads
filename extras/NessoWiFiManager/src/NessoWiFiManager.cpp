@@ -240,6 +240,23 @@ bool NessoWiFiManager::add_setting(const char *key, const char *label,
   return true;
 }
 
+bool NessoWiFiManager::set_setting(const char *key, const char *value) {
+  size_t i = 0;
+  while (i < _count && strcmp(_list[i].ssid, _current.ssid) != 0)
+    ++i;
+  if (i == _count)
+    return false; // begin() has not joined a saved network
+  JsonDocument change;
+  change[key] = value;
+  Network entry = _list[i];
+  if (!merge_settings(entry.settings, change.as<JsonVariantConst>()))
+    return false;
+  update(i, entry);
+  _current = entry;
+  resolve_settings();
+  return true;
+}
+
 const char *NessoWiFiManager::setting(const char *key) const {
   for (size_t i = 0; i < _n_declared; ++i)
     if (strcmp(_declared[i].key, key) == 0)
