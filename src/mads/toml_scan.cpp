@@ -178,6 +178,21 @@ const char *TomlScan::raw_value(const char *key) const {
   return nullptr;
 }
 
+bool TomlScan::string_value(const char *key, char *out, size_t cap) const {
+  const char *v = raw_value(key);
+  if (!v || (*v != '"' && *v != '\'') || cap == 0)
+    return false;
+  const char *end = strchr(v + 1, *v);
+  if (!end)
+    return false;
+  const size_t len = size_t(end - (v + 1));
+  if (len >= cap)
+    return false;
+  memcpy(out, v + 1, len);
+  out[len] = '\0';
+  return true;
+}
+
 int TomlScan::int_value(const char *key, int default_value) const {
   const char *v = raw_value(key);
   if (!v)

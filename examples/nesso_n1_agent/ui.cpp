@@ -21,12 +21,18 @@ int nearest(const float *rates, int n, float hz) {
 
 void hz_text(char *buf, size_t n, float hz) { snprintf(buf, n, "%g Hz", hz); }
 
+const char *const TITLES[] = {"SENSORS", "SYSTEM", "MADS"};
+
 void duration_text(char *buf, size_t n, uint32_t minutes) {
   snprintf(buf, n, "%luh%02lu", (unsigned long)(minutes / 60),
            (unsigned long)(minutes % 60));
 }
 
 } // namespace
+
+float nearest_sensor_rate(float hz) {
+  return SENSOR_RATES[nearest(SENSOR_RATES, N_SENSOR, hz)];
+}
 
 bool Ui::handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,
                 float &system_hz) {
@@ -36,12 +42,22 @@ bool Ui::handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,
   const int n = sensors ? N_SENSOR : N_SYSTEM;
 
   if (!_picking) {
-    if (g == G::swipe_left || g == G::swipe_right) {
-      _screen = sensors ? Screen::system : Screen::sensors;
-    } else if (g == G::swipe_up || g == G::swipe_down) {
+    const int i = int(_screen);
+    if (g == G::swipe_left)
+      _screen = Screen((i + 1) % SCREENS);
+    else if (g == G::swipe_right)
+      _screen = Screen((i + SCREENS - 1) % SCREENS);
+    else if ((g == G::swipe_up || g == G::swipe_down) &&
+             _screen != Screen::mads) {
       _picking = true;
       _choice = nearest(rates, n, sensors ? sensors_hz : system_hz);
     }
+    return false;
+  }
+
+  if (sensors && _sensors_locked) { // the broker's period decides: just close
+    if (g == G::swipe_left || g == G::swipe_right || g == G::tap || confirm)
+      _picking = false;
     return false;
   }
 
@@ -60,17 +76,22 @@ bool Ui::handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,
 }
 
 void Ui::draw(const SensorSample &s, const SystemSample &y, const PubStats &p,
-              float sensors_hz, float system_hz) {
+              const MadsInfo &m, float sensors_hz, float system_hz) {
   const bool sensors = _screen == Screen::sensors;
   _canvas.fillScreen(BG);
-  header(sensors ? "SENSORS" : "SYSTEM", sensors ? sensors_hz : system_hz,
+  header(TITLES[int(_screen)],
+         _screen == Screen::mads ? -1 : sensors ? sensors_hz : system_hz,
          p.connected);
-  if (_picking)
+  if (_picking && sensors && _sensors_locked)
+    draw_locked_picker(sensors_hz, m.period_ms);
+  else if (_picking)
     draw_picker(sensors ? sensors_hz : system_hz);
   else if (sensors)
     draw_sensors(s, p);
-  else
+  else if (_screen == Screen::system)
     draw_system(y);
+  else
+    draw_mads(m);
   _canvas.pushSprite(0, 0);
 }
 
@@ -80,17 +101,18 @@ void Ui::header(const char *title, float rate, bool connected) {
   g.setFont(&fonts::FreeSansBold9pt7b);
   g.setTextColor(FG);
   g.drawString(title, 6, 2);
-  // Page dots: which of the two screens this is.
-  const bool first = strcmp(title, "SENSORS") == 0;
-  g.fillCircle(112, 11, 3, first ? FG : DIM);
-  g.fillCircle(122, 11, 3, first ? DIM : FG);
+  // Page dots: which of the screens this is.
+  for (int i = 0; i < SCREENS; ++i)
+    g.fillCircle(112 + 10 * i, 11, 3, i == int(_screen) ? FG : DIM);
 
-  char buf[16];
-  hz_text(buf, sizeof(buf), rate);
-  g.setFont(&fonts::Font2);
-  g.setTextDatum(textdatum_t::top_right);
-  g.setTextColor(ACCENT);
-  g.drawString(buf, W - 18, 3);
+  if (rate >= 0) {
+    char buf[16];
+    hz_text(buf, sizeof(buf), rate);
+    g.setFont(&fonts::Font2);
+    g.setTextDatum(textdatum_t::top_right);
+    g.setTextColor(ACCENT);
+    g.drawString(buf, W - 18, 3);
+  }
   g.fillCircle(W - 8, 11, 4, connected ? GOOD : BAD); // MADS link
   g.drawFastHLine(0, 22, W, DIM);
 }
@@ -221,4 +243,72 @@ void Ui::draw_picker(float current) {
   g.setTextColor(DIM);
   g.drawString("up/down: change   tap/yellow: save", W / 2, 120);
   g.drawString("left/right: cancel", W / 2, 130);
+}
+
+void Ui::draw_locked_picker(float current, uint32_t period_ms) {
+  auto &g = _canvas;
+  char buf[48];
+  g.setTextDatum(textdatum_t::middle_center);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(DIM);
+  snprintf(buf, sizeof(buf), "%s publish rate", _sensors_topic);
+  g.drawString(buf, W / 2, 32);
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(WARN);
+  hz_text(buf, sizeof(buf), current);
+  g.drawString(buf, W / 2, 66);
+  g.setFont(&fonts::Font2);
+  g.setTextColor(FG);
+  snprintf(buf, sizeof(buf), "set by the broker: period %lu ms",
+           (unsigned long)period_ms);
+  g.drawString(buf, W / 2, 98);
+  g.setFont(&fonts::Font0);
+  g.setTextColor(DIM);
+  g.drawString("tap, yellow or left/right: close", W / 2, 124);
+}
+
+void Ui::draw_mads(const MadsInfo &m) {
+  auto &g = _canvas;
+  char buf[64];
+  g.setFont(&fonts::Font2);
+  constexpr int X = 58, ROW = 17;
+  int y = 27;
+  auto row = [&](const char *label, const char *value, uint16_t color,
+                 const char *note) {
+    g.setTextDatum(textdatum_t::top_left);
+    g.setTextColor(DIM);
+    if (label)
+      g.drawString(label, 6, y);
+    g.setTextColor(color);
+    g.drawString(value, X, y);
+    if (note) {
+      g.setTextDatum(textdatum_t::top_right);
+      g.setTextColor(DIM);
+      g.drawString(note, W - 6, y);
+    }
+    y += ROW;
+  };
+
+  row("agent", m.agent, FG, nullptr);
+  row("room", *m.room ? m.room : "not set", *m.room ? FG : DIM, nullptr);
+  if (*m.broker) {
+    char via[16];
+    snprintf(buf, sizeof(buf), "%s:%u", m.broker, m.port);
+    snprintf(via, sizeof(via), "by %s", m.via);
+    row("broker", buf, FG, via);
+  } else {
+    row("broker", "none found", WARN, nullptr);
+  }
+  // Topics: accent when the broker's pub_topic renamed them.
+  const uint16_t tc = m.topics_from_settings ? ACCENT : FG;
+  const char *source = m.topics_from_settings ? "mads.ini" : "default";
+  row("topics", _sensors_topic, tc, source);
+  row(nullptr, _system_topic, tc, nullptr);
+  if (m.period_ms) {
+    snprintf(buf, sizeof(buf), "period %lu ms (mads.ini)",
+             (unsigned long)m.period_ms);
+    row("rate", buf, WARN, nullptr);
+  } else {
+    row("rate", "set on this Nesso", DIM, nullptr);
+  }
 }

@@ -377,6 +377,12 @@ public:
   size_t setting_int_array(const char *key, int *out, size_t max) const {
     return _settings_scan.int_array(key, out, max);
   }
+  /// A quoted string setting (`name = "lab"`) copied into `out`; false if
+  /// absent, not a string, or longer than `cap` - 1. Values are at most 37
+  /// characters (the scanner keeps 39 bytes of raw text, quotes included).
+  bool setting_string(const char *key, char *out, size_t cap) const {
+    return _settings_scan.string_value(key, out, cap);
+  }
 
 public:
   static constexpr size_t MAX_SUB_TOPICS = 4;

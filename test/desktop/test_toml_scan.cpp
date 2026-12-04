@@ -168,8 +168,41 @@ static void test_unwatched_section_ignored() {
   CHECK(scan.raw_value("ai") == nullptr);
 }
 
+static void test_string_value() {
+  static const char *ini = "[nesso_n1]\n"
+                           "pub_topic = \"lab/nesso\"\n"
+                           "literal = 'raw text'\n"
+                           "commented = \"x\" # trailing comment\n"
+                           "empty = \"\"\n"
+                           "number = 42\n"
+                           "unterminated = \"oops\n";
+  TomlScan scan;
+  scan.watch_section("nesso_n1");
+  scan.feed(reinterpret_cast<const uint8_t *>(ini), strlen(ini));
+  scan.finish();
+
+  char out[16];
+  CHECK(scan.string_value("pub_topic", out, sizeof(out)));
+  CHECK(strcmp(out, "lab/nesso") == 0);
+  CHECK(scan.string_value("literal", out, sizeof(out)));
+  CHECK(strcmp(out, "raw text") == 0);
+  CHECK(scan.string_value("commented", out, sizeof(out)));
+  CHECK(strcmp(out, "x") == 0);
+  CHECK(scan.string_value("empty", out, sizeof(out)));
+  CHECK(out[0] == '\0');
+  CHECK(!scan.string_value("number", out, sizeof(out)));   // not a string
+  CHECK(!scan.string_value("unterminated", out, sizeof(out)));
+  CHECK(!scan.string_value("missing", out, sizeof(out)));
+  char tiny[9]; // "lab/nesso" is 9 characters: needs 10 with the NUL
+  CHECK(!scan.string_value("pub_topic", tiny, sizeof(tiny)));
+  char exact[10];
+  CHECK(scan.string_value("pub_topic", exact, sizeof(exact)));
+  CHECK(strcmp(exact, "lab/nesso") == 0);
+}
+
 int main() {
   test_basic_scan();
+  test_string_value();
   test_chunked_feed_matches_whole_feed();
   test_missing_trailing_newline();
   test_reset_clears_state();

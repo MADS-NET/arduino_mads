@@ -72,6 +72,11 @@ public:
   /// Parses a bracketed integer list like "[0, 2, 4]"; returns the count
   /// written into `out` (capped at `max`).
   size_t int_array(const char *key, int *out, size_t max) const;
+  /// Copies the contents of a quoted string, "..." or '...', into `out`;
+  /// anything after the closing quote (a comment) is ignored, and escapes
+  /// are not interpreted. False if `key` is absent, its value is not a
+  /// quoted string, or the contents do not fit `cap` (with the NUL).
+  bool string_value(const char *key, char *out, size_t cap) const;
 
 private:
   void on_line(const char *line, size_t len);

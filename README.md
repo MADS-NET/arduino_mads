@@ -171,12 +171,30 @@ self-contained MADS sensor node:
 * **`nesso/system`**, up to 1 Hz: battery (voltage, current, charge, capacity,
   time to empty/full, health, charging state, USB power), chip, IMU and
   gauge temperatures, WiFi and memory.
-* **Display**: swipe left/right between a sensors and a system screen;
-  swipe up/down to pick that topic's publish rate, saved across reboots. The
+* **Display**: swipe left/right through three screens: sensors, system and
+  MADS. On the first two, swipe up/down to pick that topic's publish rate,
+  saved across reboots. The MADS screen shows the agent name, room, broker
+  address and how it was found, the topics (in the accent colour when
+  `pub_topic` set them), and whether the broker sets the rate. The
   screen sleeps after 30 s without a touch or a button press; a touch or the
   yellow button wakes it, without doing anything else. On the two main
   screens the yellow button toggles it. On battery this measured 130 mA with
   the screen on and 97 mA with it off; `nesso/system` reports `sys.screen`.
+* **Buzzer**: two rising tones when the broker link comes up, two falling
+  ones when it drops.
+* **Topic prefix**: `nesso` unless the broker's `mads.ini` gives the agent's
+  section a `pub_topic`, e.g. `[nesso_n1]` / `pub_topic = "lab1"` for
+  `lab1/sensors` and `lab1/system`. It is read once per boot, when the
+  settings arrive.
+* **Rate from the broker**: a `period` (ms) in the same section forces the
+  sensors rate to the listed one nearest 1000/period Hz (`period = 7` gives
+  100 Hz). The picker then explains instead of changing it, and the rate
+  saved on the board is kept for when `period` is gone. `nesso/system`
+  reports `pub.period_ms`.
+* **Your own inputs**: `user_inputs.cpp` has three empty methods: `begin()`,
+  `sensors(msg)` and `system(msg)`. Whatever they add to `msg` goes out with
+  that message, with the I2C bus already locked for QWIIC/Grove reads. The
+  file has commented examples (a Grove switch, a QWIIC TMP102).
 
 Measured on the board, alongside 1 Hz on `nesso/system`: 99.97 Hz on
 `nesso/sensors` at the 100 Hz setting (2999 messages in 30 s, longest interval
@@ -290,7 +308,12 @@ delay = 100
 int period = agent.setting_int("delay", 200);        // 200 if unset
 int pins[8];
 size_t n = agent.setting_int_array("ai", pins, 8);
+char topic[32];
+if (agent.setting_string("pub_topic", topic, sizeof(topic))) { /* "lab1" */ }
 ```
+
+String values are quoted in `mads.ini` (`pub_topic = "lab1"`) and can be up
+to 37 characters.
 
 `settings_ok()` tells you whether these have arrived yet. See
 `examples/uno_r4_sensor`, which is driven entirely this way.

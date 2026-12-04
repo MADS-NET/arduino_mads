@@ -9,10 +9,17 @@
 //   fallback. `nesso-wifi` asks for them when adding a network and edits
 //   them later (saved-networks menu, or `--edit SSID --set room=lab`).
 // * Publishes IMU and GPIO readings on `nesso/sensors` (default 100 Hz, max
-//   400 Hz, which sends ~4 samples per message: see batch_to_json()) and battery, temperatures, WiFi and system state on
-//   `nesso/system` (default and max 1 Hz).
-// * Display: swipe left/right between the sensors and system screens; swipe
-//   up/down to pick that topic's publish rate (saved across reboots).
+//   400 Hz, which sends several samples per message: see batch_to_json())
+//   and battery, temperatures, WiFi and system state on `nesso/system`
+//   (default and max 1 Hz). A `pub_topic` string in this agent's mads.ini
+//   section replaces the `nesso` prefix.
+// * Your own inputs (GPIO, QWIIC, Grove) go in user_inputs.cpp.
+// * The buzzer plays two rising tones when the broker link comes up, two
+//   falling ones when it goes down.
+// * Display: swipe left/right through the sensors, system and MADS screens;
+//   on the first two, swipe up/down to pick that topic's publish rate (saved
+//   across reboots). A `period` (ms) in this agent's mads.ini section forces
+//   the sensors rate to the listed one nearest 1/period instead.
 //
 // Needs, besides this library: Arduino_Nesso_N1 (from Library Manager) and
 // NessoWiFiManager (extras/NessoWiFiManager in this repository):
@@ -26,14 +33,19 @@
 #include "logo.h"
 #include "telemetry.h"
 #include "ui.h"
+#include "user_inputs.h"
 #include <MadsUnoAgent.h>
 #include <NessoWiFiManager.h>
 #include <Preferences.h>
 #include <atomic>
 
 const char *AGENT_NAME = "nesso_n1"; // section looked up in mads.ini
-const char *SENSORS_TOPIC = "nesso/sensors";
-const char *SYSTEM_TOPIC = "nesso/system";
+const char *TOPIC_PREFIX = "nesso"; // overridden by pub_topic in mads.ini
+// Filled by set_topics(); stable buffers, as publish() and the UI keep them.
+char g_sensors_topic[48], g_system_topic[48];
+// Set by the publisher from the broker's settings, read by the UI.
+std::atomic<bool> g_topics_from_settings{false};
+std::atomic<uint32_t> g_period_ms{0}; // the broker's `period`, 0 if none
 #define CONFIRM_BUTTON KEY1 // the yellow one
 #define NEXT_BUTTON KEY2    // moves the highlight in WiFi setup
 
@@ -41,7 +53,7 @@ NessoDisplay display;
 NessoTouch touch;
 NessoGestures gestures(touch);
 NessoWiFiManager wifi(display, touch);
-Ui ui(display, SENSORS_TOPIC, SYSTEM_TOPIC);
+Ui ui(display, g_sensors_topic, g_system_topic);
 Mads::Agent agent;
 
 // The broker in use, and how it was found (reported on nesso/system).
@@ -76,9 +88,22 @@ void load_rates() {
 void save_rates() {
   Preferences p;
   p.begin("n1agent", false);
-  p.putUInt("sensors", g_sensors_mhz);
+  if (!g_period_ms) // a rate forced by the broker is not the user's choice
+    p.putUInt("sensors", g_sensors_mhz);
   p.putUInt("system", g_system_mhz);
   p.end();
+}
+
+void set_topics(const char *prefix) {
+  snprintf(g_sensors_topic, sizeof(g_sensors_topic), "%s/sensors", prefix);
+  snprintf(g_system_topic, sizeof(g_system_topic), "%s/system", prefix);
+}
+
+// The user's fields (user_inputs.cpp), with the I2C bus held for them.
+void add_user_inputs(JsonDocument &doc, bool system) {
+  I2cGuard bus;
+  JsonObject msg = doc.as<JsonObject>();
+  system ? user_inputs.system(msg) : user_inputs.sensors(msg);
 }
 
 // Owns the MADS agent (it is not thread-safe) and the IMU/GPIO reads. Runs
@@ -97,6 +122,25 @@ void publisher(void *) {
   float sent_hz = 0;
 
   for (;;) {
+    // The broker's settings (fetched by begin(), or later if the broker was
+    // down then) may rename the topics, and may force the sensors rate: the
+    // listed rate nearest 1/period. The saved rate is kept for next time.
+    static bool settings_checked = false;
+    if (!settings_checked && agent.settings_ok()) {
+      settings_checked = true;
+      char prefix[38];
+      if (agent.setting_string("pub_topic", prefix, sizeof(prefix)) &&
+          *prefix) {
+        set_topics(prefix);
+        g_topics_from_settings = true;
+      }
+      const int period = agent.setting_int("period", 0); // ms
+      if (period > 0) {
+        g_sensors_mhz = lroundf(nearest_sensor_rate(1000.0f / period) * 1000);
+        g_period_ms = period;
+      }
+    }
+
     // 400 Hz streams through the IMU's FIFO, several samples per message; the
     // lower rates read the IMU directly and send one sample per message.
     const bool batch_mode = g_sensors_mhz >= 400000;
@@ -117,7 +161,8 @@ void publisher(void *) {
       if (n) {
         doc.clear();
         batch_to_json(batch, n, seq, FIFO_DT_MS, doc);
-        if (agent.publish(doc, SENSORS_TOPIC))
+        add_user_inputs(doc, false);
+        if (agent.publish(doc, g_sensors_topic))
           sent_in_window += n;
         else
           ++failures;
@@ -132,7 +177,8 @@ void publisher(void *) {
       read_sensors(s);
       doc.clear();
       sensors_to_json(s, doc);
-      if (agent.publish(doc, SENSORS_TOPIC))
+      add_user_inputs(doc, false);
+      if (agent.publish(doc, g_sensors_topic))
         ++sent_in_window;
       else
         ++failures;
@@ -162,8 +208,11 @@ void publisher(void *) {
       pub["broker"] = g_broker;
       pub["port"] = g_broker_port;
       pub["via"] = g_broker_via;
+      if (g_period_ms)
+        pub["period_ms"] = g_period_ms.load();
       doc["sys"]["screen"] = g_screen_on.load();
-      if (!agent.publish(doc, SYSTEM_TOPIC))
+      add_user_inputs(doc, true);
+      if (!agent.publish(doc, g_system_topic))
         ++failures;
       next_y += period_y;
       if (int32_t(micros() - next_y) > int32_t(period_y))
@@ -235,6 +284,7 @@ void find_broker() {
 }
 
 void setup() {
+  set_topics(TOPIC_PREFIX);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0); // don't stall when no terminal is reading USB
 
@@ -250,6 +300,7 @@ void setup() {
   wifi.begin(); // returns once connected
 
   const bool imu_ok = telemetry_begin();
+  user_inputs.begin();
   Wire.setClock(400000); // every device on the bus supports fast mode
   load_rates();
   ui.begin();
@@ -266,7 +317,7 @@ void setup() {
   // Settings fetch can fail if the broker is not up yet; publish() keeps
   // retrying, so carry on either way.
   agent.begin(wifi.ssid(), wifi.password(), g_broker, g_broker_port,
-              AGENT_NAME, SENSORS_TOPIC);
+              AGENT_NAME, g_sensors_topic);
   Serial.printf("WiFi %s, IP %s, broker %s:%u via %s, IMU %s\n", wifi.ssid(),
                 WiFi.localIP().toString().c_str(), g_broker, g_broker_port,
                 g_broker_via, imu_ok ? "ok" : "FAILED");
@@ -328,11 +379,27 @@ void loop() {
     set_screen(false);
   }
 
+  ui.lock_sensors_rate(g_period_ms != 0);
   float sensors_hz = g_sensors_mhz / 1000.0f, system_hz = g_system_mhz / 1000.0f;
   if (ui.handle(g, confirm, sensors_hz, system_hz)) {
-    g_sensors_mhz = lroundf(sensors_hz * 1000);
+    if (!g_period_ms)
+      g_sensors_mhz = lroundf(sensors_hz * 1000);
     g_system_mhz = lroundf(system_hz * 1000);
     save_rates();
+  }
+
+  // Two rising tones when the broker link comes up, two falling when it drops.
+  static bool was_connected = false;
+  portENTER_CRITICAL(&g_mux);
+  const bool connected = g_stats.connected;
+  portEXIT_CRITICAL(&g_mux);
+  if (connected != was_connected) {
+    was_connected = connected;
+    const unsigned low = 1047, high = 1568; // C6, G6
+    // tone() only queues: the core's tone task plays these in order.
+    tone(BEEP_PIN, connected ? low : high, 90);
+    tone(BEEP_PIN, 0, 40);
+    tone(BEEP_PIN, connected ? high : low, 140);
   }
 
   static uint32_t last_system = 0;
@@ -352,7 +419,11 @@ void loop() {
     const SystemSample y = g_system;
     const PubStats p = g_stats;
     portEXIT_CRITICAL(&g_mux);
-    ui.draw(s, y, p, g_sensors_mhz / 1000.0f, g_system_mhz / 1000.0f);
+    const MadsInfo m = {AGENT_NAME,         wifi.setting("room"),
+                        g_broker,           g_broker_port,
+                        g_broker_via,       g_topics_from_settings,
+                        g_period_ms};
+    ui.draw(s, y, p, m, g_sensors_mhz / 1000.0f, g_system_mhz / 1000.0f);
   }
   delay(15);
 }
