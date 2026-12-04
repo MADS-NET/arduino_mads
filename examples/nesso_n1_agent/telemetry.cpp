@@ -1,5 +1,13 @@
 #include "telemetry.h"
 
+// Recursive, so a guarded function can call another one.
+static SemaphoreHandle_t i2c_mutex() {
+  static SemaphoreHandle_t m = xSemaphoreCreateRecursiveMutex();
+  return m;
+}
+I2cGuard::I2cGuard() { xSemaphoreTakeRecursive(i2c_mutex(), portMAX_DELAY); }
+I2cGuard::~I2cGuard() { xSemaphoreGiveRecursive(i2c_mutex()); }
+
 #include <WiFi.h>
 #include <algorithm>
 #include <esp_system.h>
@@ -129,6 +137,7 @@ protected:
 
 private:
   bool read_regs(uint8_t reg, uint8_t *out, size_t n) {
+    I2cGuard bus;
     Wire.beginTransmission(BMI2_I2C_PRIM_ADDR);
     Wire.write(reg);
     if (Wire.endTransmission(false) != 0 ||
@@ -140,6 +149,7 @@ private:
   }
 
   void write_reg(uint8_t reg, uint8_t value) {
+    I2cGuard bus;
     Wire.beginTransmission(BMI2_I2C_PRIM_ADDR);
     Wire.write(reg);
     Wire.write(value);
@@ -190,6 +200,7 @@ constexpr uint8_t BQ27220_ADDR = NessoBattery::BQ27220_I2C_ADDR;
 // One 16-bit little-endian read. The Nesso library reads the two bytes in
 // separate transactions, which can tear when the value changes in between.
 bool read16(uint8_t addr, uint8_t reg, uint16_t &out) {
+  I2cGuard bus;
   Wire.beginTransmission(addr);
   Wire.write(reg);
   if (Wire.endTransmission(false) != 0 || Wire.requestFrom(addr, uint8_t(2)) != 2)
@@ -249,8 +260,11 @@ void read_system(SystemSample &s) {
   s.soh = gauge(0x2E);
   s.temp_battery = kelvin10_to_c(gauge(0x06));
   s.temp_gauge = kelvin10_to_c(gauge(0x28));
-  s.charge = charge_name(battery.getChargeStatus());
-  s.usb = digitalRead(VIN_DETECT) == HIGH;
+  {
+    I2cGuard bus; // charger and expander reads go through Wire too
+    s.charge = charge_name(battery.getChargeStatus());
+    s.usb = digitalRead(VIN_DETECT) == HIGH;
+  }
 
   uint16_t raw;
   s.temp_imu = read16(BMI270_ADDR, 0x22, raw) && raw != 0x8000

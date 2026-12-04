@@ -172,7 +172,11 @@ self-contained MADS sensor node:
   time to empty/full, health, charging state, USB power), chip, IMU and
   gauge temperatures, WiFi and memory.
 * **Display**: swipe left/right between a sensors and a system screen;
-  swipe up/down to pick that topic's publish rate, saved across reboots.
+  swipe up/down to pick that topic's publish rate, saved across reboots. The
+  screen sleeps after 30 s without a touch or a button press; a touch or the
+  yellow button wakes it, without doing anything else. On the two main
+  screens the yellow button toggles it. On battery this measured 130 mA with
+  the screen on and 97 mA with it off; `nesso/system` reports `sys.screen`.
 
 Measured on the board, alongside 1 Hz on `nesso/system`: 99.97 Hz on
 `nesso/sensors` at the 100 Hz setting (2999 messages in 30 s, longest interval

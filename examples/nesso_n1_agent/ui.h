@@ -24,6 +24,9 @@ public:
 
   void begin() { _canvas.createSprite(240, 135); }
 
+  /// True while the rate picker is open (the confirm button then saves).
+  bool picking() const { return _picking; }
+
   /// Applies a gesture or a press of the confirm button. Returns true when
   /// the user saved a new rate into `sensors_hz` or `system_hz`.
   bool handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,

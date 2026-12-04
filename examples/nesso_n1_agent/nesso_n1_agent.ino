@@ -50,6 +50,8 @@ char g_broker_ip[16] = "";
 uint16_t g_broker_port = 0;
 const char *g_broker_via = "none";
 
+constexpr uint32_t SCREEN_TIMEOUT_MS = 30000;
+std::atomic<bool> g_screen_on{true};
 constexpr uint32_t CATCH_UP_US = 20000; // lateness made up before skipping
 constexpr uint32_t BATCH_PERIOD_US = 10000; // 400 Hz: ~4 samples a message
 
@@ -160,6 +162,7 @@ void publisher(void *) {
       pub["broker"] = g_broker;
       pub["port"] = g_broker_port;
       pub["via"] = g_broker_via;
+      doc["sys"]["screen"] = g_screen_on.load();
       if (!agent.publish(doc, SYSTEM_TOPIC))
         ++failures;
       next_y += period_y;
@@ -271,14 +274,62 @@ void setup() {
   xTaskCreate(publisher, "publisher", 8192, nullptr, 2, nullptr);
 }
 
+// The screen sleeps after SCREEN_TIMEOUT_MS without a touch or a press; a
+// touch or the confirm button wakes it, and that input does nothing else. On
+// the sensors and system screens the confirm button toggles it.
+void set_screen(bool on) {
+  if (on == g_screen_on)
+    return;
+  I2cGuard bus; // the backlight is on the I2C I/O expander
+  if (on) {
+    display.wakeup(); // ST7789 out of sleep
+    digitalWrite(LCD_BACKLIGHT, HIGH);
+  } else {
+    digitalWrite(LCD_BACKLIGHT, LOW); // the backlight is most of the draw
+    display.sleep();                  // ST7789 sleep mode
+  }
+  g_screen_on = on;
+}
+
 void loop() {
   static bool confirm_was = true;
-  const bool down = digitalRead(CONFIRM_BUTTON) == LOW;
-  const bool confirm = down && !confirm_was;
+  bool down;
+  NessoGestures::Gesture g;
+  bool touching;
+  {
+    I2cGuard bus; // button (I/O expander) and touch share I2C with the IMU
+    down = digitalRead(CONFIRM_BUTTON) == LOW;
+    g = gestures.poll();
+    touching = gestures.touching();
+  }
+  bool confirm = down && !confirm_was;
   confirm_was = down;
 
+  static uint32_t last_activity = millis(), last_draw = 0;
+  static bool swallow = false; // the touch that woke the screen ends here
+  if (touching || confirm)
+    last_activity = millis();
+  if (swallow) {
+    swallow = touching;
+    g = NessoGestures::Gesture::none;
+  }
+  if (!g_screen_on) {
+    if (touching || confirm) {
+      set_screen(true);
+      swallow = touching;
+      last_draw = 0; // redraw now, not up to 100 ms later
+    }
+    g = NessoGestures::Gesture::none;
+    confirm = false;
+  } else if (confirm && !ui.picking()) {
+    set_screen(false);
+    confirm = false;
+  } else if (millis() - last_activity > SCREEN_TIMEOUT_MS) {
+    set_screen(false);
+  }
+
   float sensors_hz = g_sensors_mhz / 1000.0f, system_hz = g_system_mhz / 1000.0f;
-  if (ui.handle(gestures.poll(), confirm, sensors_hz, system_hz)) {
+  if (ui.handle(g, confirm, sensors_hz, system_hz)) {
     g_sensors_mhz = lroundf(sensors_hz * 1000);
     g_system_mhz = lroundf(system_hz * 1000);
     save_rates();
@@ -294,8 +345,7 @@ void loop() {
     portEXIT_CRITICAL(&g_mux);
   }
 
-  static uint32_t last_draw = 0;
-  if (millis() - last_draw >= 100) {
+  if (g_screen_on && (last_draw == 0 || millis() - last_draw >= 100)) {
     last_draw = millis();
     portENTER_CRITICAL(&g_mux);
     const SensorSample s = g_sensors;

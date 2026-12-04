@@ -525,6 +525,16 @@ applying the API's gyro x/z cross-axis correction itself with the factor
 `bmi270_init()` stores in `gyr_cross_sens_zx`. Checked against the library at
 rest: equal within sample noise.
 
+**Wire is not safe across tasks in esp32 core 3.3.12.** `requestFrom()` gives
+up Wire's lock and *then* returns the shared `rxLength`, and `Wire.read()`
+reads a shared buffer after that. In `examples/nesso_n1_agent` the 100 Hz IMU
+task has the higher priority, so it slipped in there and the display loop got
+its byte count (~6% of fuel-gauge reads failed, at 100 or 400 kHz alike) or,
+silently, its bytes (stray battery-current readings). With the IMU task idle
+there were no failures. The sketch's `I2cGuard`, a recursive mutex held from
+`beginTransmission()` until the bytes are copied out, took it to 0 in 980
+reads at 50 and 200 Hz. Any sketch reading I2C from two tasks needs the same.
+
 **The BMI270 resends a FIFO frame that a burst read cut short.** A 20-byte read
 of FIFO_DATA (one 13-byte frame plus 7 bytes) removed only 18 bytes from the
 FIFO, and the next read started again at that frame's header. A reader that

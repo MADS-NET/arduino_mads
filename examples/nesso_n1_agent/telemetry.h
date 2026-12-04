@@ -4,6 +4,20 @@
 #include <Arduino_Nesso_N1.h>
 #include <ArduinoJson.h>
 
+/// Hold one of these across every Wire exchange (address write, read, and
+/// copying the bytes out) when two tasks share the bus. Wire's own lock in
+/// esp32 core 3.3.12 is released inside requestFrom() before it returns the
+/// shared byte count, and Wire.read() reads a shared buffer afterwards, so a
+/// higher-priority task could slip in and the other got its byte count or its
+/// bytes: measured as ~6% failed gauge reads, plus silently wrong values.
+class I2cGuard {
+public:
+  I2cGuard();
+  ~I2cGuard();
+  I2cGuard(const I2cGuard &) = delete;
+  I2cGuard &operator=(const I2cGuard &) = delete;
+};
+
 struct SensorSample {
   float acc[3]; // g
   float gyr[3]; // deg/s

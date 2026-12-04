@@ -52,6 +52,9 @@ public:
     return Gesture::none;
   }
 
+  /// True while a finger is on the panel (as of the last poll()).
+  bool touching() const { return _down; }
+
   /// Where the last gesture started (for a tap, where it happened).
   int16_t x() const { return _x0; }
   int16_t y() const { return _y0; }
