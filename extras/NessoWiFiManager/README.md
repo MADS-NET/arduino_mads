@@ -122,6 +122,24 @@ them later without the password. An optional setting may be left empty. A networ
 the display keeps the settings stored with it; a key with nothing stored
 returns its default.
 
+## Device-wide settings
+
+A setting that belongs to the board rather than to a network, such as its
+name on a server, is declared with `add_device_setting()`. It has one value
+whatever the network, is never required, and `nesso-wifi --set KEY=VALUE`
+edits it without naming an SSID:
+
+```cpp
+wifi.add_device_setting("name", "Agent name", wifi.device_name());
+wifi.begin();
+const char *name = wifi.setting("name"); // "Nesso-XXXX" until one is set
+```
+
+Device-wide settings are stored in their own `Preferences` namespace,
+`nessodevice` (key `settings`, the same JSON as a network's), so
+`forget_all()` keeps them. They share the 8 declaration slots and the key
+space with the per-network ones.
+
 ## API reference
 
 Defaults: KEY1 (the yellow button) confirms, KEY2 moves the highlight; change
@@ -136,7 +154,7 @@ them with `set_buttons()`. The display must be begun and set to
 | `void begin()` | Runs the flow above; returns once connected. |
 | `const char *ssid() const` | SSID of the network in use. |
 | `const char *password() const` | Its password. |
-| `const char *device_name() const` | BLE name, `Nesso-XXXX`; set by `begin()`. |
+| `const char *device_name() const` | BLE name, `Nesso-XXXX`; valid from construction, so it can be a setting's fallback. |
 | `size_t count() const` | Number of saved networks. |
 | `const Network &network(size_t i) const` | Saved network `i`, 0 = most recent. |
 | `bool forget(const char *ssid)` | Removes one saved network; `false` if it was not saved. |
@@ -145,8 +163,9 @@ them with `set_buttons()`. The display must be begun and set to
 | `void set_boot_window(uint32_t ms)` | Boot window length, default 2000. |
 | `void set_connect_timeout(uint32_t ms)` | Per-attempt timeout, default 15000. |
 | `bool add_setting(const char *key, const char *label, const char *fallback = "", bool required = false)` | Declares a per-network setting (before `begin()`); `nesso-wifi` refuses an empty value for a required one. Fails past 8 settings, for an empty key or one over 15 bytes, or if the list would not fit one BLE read. The strings must outlive the object. |
-| `const char *setting(const char *key) const` | The value for the network in use, else its fallback; `""` if undeclared. Valid after `begin()`; the pointer stays valid. |
-| `bool set_setting(const char *key, const char *value)` | Stores a declared setting for the network in use, as `nesso-wifi --edit` would; `""` restores the fallback. `false` if the key is undeclared or the value too long. |
+| `bool add_device_setting(const char *key, const char *label, const char *fallback = "")` | Declares a device-wide setting (before `begin()`), with the same limits as `add_setting()`. |
+| `const char *setting(const char *key) const` | The value for the network in use (device-wide: for the board), else its fallback; `""` if undeclared. Valid after `begin()`; the pointer stays valid. |
+| `bool set_setting(const char *key, const char *value)` | Stores a declared per-network setting for the network in use, as `nesso-wifi --edit` would; `""` restores the fallback. `false` if the key is undeclared or device-wide, or the value too long. |
 | `void set_logo(const uint8_t *png, size_t len)` | PNG drawn centred at the top of the boot screen instead of the title, scaled to fit 60 px of height. The data must outlive the object. |
 | `static constexpr size_t MAX_NETWORKS` | 20 (also `MAX_SETTINGS` 8, `VALUE_MAX` 64, `SETTINGS_MAX` 256). |
 | `struct Network { char ssid[33]; char pass[65]; char settings[256]; }` | A saved network; `settings` is a JSON object or empty. |
@@ -258,7 +277,7 @@ NETWORKS and SAVED.
 | `failed:busy` | A scan or join is already running. |
 | `saved:<total>` | SAVED holds the requested page of the `total` saved networks. |
 | `forgot:<n>` | Network(s) forgotten; `n` remain. |
-| `edited:<ssid>` | SETTINGS applied to that saved network. |
+| `edited:<ssid>` | SETTINGS applied to that saved network; `edited:` (nothing after the colon) for the device-wide settings. |
 | `failed:not_saved` | `forget:<ssid>` named a network that is not saved. |
 
 **COMMAND**: one of
@@ -271,11 +290,12 @@ NETWORKS and SAVED.
 | `forget_all` | Forget every saved network. |
 
 **SAVED**: JSON object
-`{"total":N,"offset":K,"networks":[{"ssid":"Home","settings":{"address":"10.0.0.5"}}]}`,
+`{"total":N,"offset":K,"device":{"name":"lab-imu"},"networks":[{"ssid":"Home","settings":{"address":"10.0.0.5"}}]}`,
 one page of the saved list, most recently used first, starting at index `K`,
 with as many networks as fit in 512 bytes (20 do not). `settings` holds only
 the stored keys; any other declared key has its SCHEMA default. To read all of
 them, write `saved`, then `saved:<count so far>` until you have `total`.
+`device` holds the stored device-wide settings, on every page.
 
 **NETWORKS**: JSON array `[[ssid, rssi, auth], ...]`, for example
 `[["Home",-48,1],["Cafe",-71,0]]`. `auth` is 0 open, 1 personal (WPA/WPA2/WPA3
@@ -283,20 +303,22 @@ PSK), 2 enterprise. Entries are sorted by RSSI, strongest first, one per SSID,
 hidden SSIDs excluded, and the array is cut so the text stays within 512 bytes.
 The value is `[]` until the first scan completes.
 
-**SCHEMA**: the settings the sketch declared, `[[key, label, default, required], ...]`,
-e.g. `[["room","MADS discovery room","",false],["port","MADS broker settings port","9092",false]]`;
-`[]` when there are none. The device does not enforce `required`; clients
+**SCHEMA**: the settings the sketch declared, `[[key, label, default, required, device], ...]`,
+e.g. `[["room","MADS discovery room","",false,false],["name","Agent name","Nesso-D948",false,true]]`;
+`[]` when there are none. `device` is true for a device-wide setting. The device does not enforce `required`; clients
 should.
 
 **SETTINGS**: `{"ssid":"Home","settings":{"address":"10.0.0.9"}}` edits a saved
-network without its password. Given keys are merged in; `""` removes a stored
-value, so the key falls back to its default. Replies `edited:<ssid>`,
-`failed:not_saved` or `failed:bad_request`.
+network without its password; `{"settings":{"name":"lab-imu"}}` (no `ssid`)
+edits the device-wide settings. Given keys are merged in; `""` removes a stored
+value, so the key falls back to its default. A key of the other kind
+(per-network vs device-wide) is refused. Replies `edited:<ssid>` (or
+`edited:`), `failed:not_saved` or `failed:bad_request`.
 
 **CREDENTIALS**: JSON object
 `{"ssid": "Home", "pass": "secret", "settings": {"address": "10.0.0.5"}}`, up to
-512 bytes. `settings` is optional and, if the SSID is already saved, merged over
-its stored settings; invalid settings fail the request before any join. `pass` is optional and defaults to empty (open network).
+512 bytes. `settings` is optional (per-network keys only) and, if the SSID is already
+saved, merged over its stored settings; invalid settings fail the request before any join. `pass` is optional and defaults to empty (open network).
 
 Typical sequence:
 

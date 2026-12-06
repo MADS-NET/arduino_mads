@@ -7,6 +7,7 @@
 #include <WiFi.h>
 #include <algorithm>
 #include <atomic>
+#include <esp_mac.h>
 #include <vector>
 
 namespace {
@@ -23,6 +24,8 @@ const char *SETTINGS_UUID = "9b010007-7818-4a97-8c38-952acc340fe8";
 constexpr size_t ATT_MAX = 512; // largest GATT attribute value
 
 const char *PREFS_NAMESPACE = "nessowifi";
+// Device-wide settings, apart so that forget_all() (a clear()) keeps them.
+const char *DEVICE_NAMESPACE = "nessodevice";
 
 // BLE callbacks run in the NimBLE host task and must return fast (the write
 // response waits on them), so they only hand the value over to the loop. One
@@ -111,7 +114,13 @@ constexpr int LIST_Y = 38, ROW_H = 19, ROWS = 4;
 
 NessoWiFiManager::NessoWiFiManager(lgfx::LGFX_Device &display,
                                    NessoTouch &touch)
-    : _display(display), _canvas(&display), _gestures(touch, 1) {}
+    : _display(display), _canvas(&display), _gestures(touch, 1) {
+  // The WiFi station MAC, read from eFuse: no need to start WiFi first.
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  snprintf(_device_name, sizeof(_device_name), "Nesso-%02X%02X", mac[4],
+           mac[5]);
+}
 
 // ---------------------------------------------------------------------------
 // Storage
@@ -128,6 +137,10 @@ void slot_key(char (&key)[4], uint8_t slot) { snprintf(key, sizeof(key), "s%u", 
 
 void NessoWiFiManager::load() {
   Preferences prefs;
+  if (prefs.begin(DEVICE_NAMESPACE, true)) {
+    prefs.getString("settings", _device_settings, sizeof(_device_settings));
+    prefs.end();
+  }
   _count = 0;
   if (!prefs.begin(PREFS_NAMESPACE, true)) // fails only if never written
     return;
@@ -227,10 +240,22 @@ void NessoWiFiManager::update(size_t i, const Network &entry) {
 
 bool NessoWiFiManager::add_setting(const char *key, const char *label,
                                    const char *fallback, bool required) {
+  return declare(key, label, fallback, required, false);
+}
+
+bool NessoWiFiManager::add_device_setting(const char *key, const char *label,
+                                          const char *fallback) {
+  return declare(key, label, fallback, false, true);
+}
+
+bool NessoWiFiManager::declare(const char *key, const char *label,
+                               const char *fallback, bool required,
+                               bool device) {
   if (_n_declared == MAX_SETTINGS || !key || !*key || strlen(key) > 15 ||
-      strlen(fallback) >= VALUE_MAX)
+      !fallback || strlen(fallback) >= VALUE_MAX)
     return false;
-  _declared[_n_declared++] = {key, label ? label : key, fallback, required};
+  _declared[_n_declared++] = {key, label ? label : key, fallback, required,
+                              device};
   JsonDocument doc;
   schema_json(doc);
   if (measureJson(doc) > ATT_MAX) { // must fit one BLE attribute
@@ -249,7 +274,7 @@ bool NessoWiFiManager::set_setting(const char *key, const char *value) {
   JsonDocument change;
   change[key] = value;
   Network entry = _list[i];
-  if (!merge_settings(entry.settings, change.as<JsonVariantConst>()))
+  if (!merge_settings(entry.settings, change.as<JsonVariantConst>(), false))
     return false;
   update(i, entry);
   _current = entry;
@@ -272,11 +297,13 @@ void NessoWiFiManager::schema_json(JsonDocument &doc) const {
     e.add(_declared[i].label);
     e.add(_declared[i].fallback);
     e.add(_declared[i].required);
+    e.add(_declared[i].device);
   }
 }
 
 bool NessoWiFiManager::merge_settings(char (&json)[SETTINGS_MAX],
-                                      JsonVariantConst changes) const {
+                                      JsonVariantConst changes,
+                                      bool device) const {
   if (changes.isNull())
     return true;
   if (!changes.is<JsonObjectConst>())
@@ -288,7 +315,8 @@ bool NessoWiFiManager::merge_settings(char (&json)[SETTINGS_MAX],
     const char *key = kv.key().c_str();
     bool declared = false;
     for (size_t i = 0; i < _n_declared && !declared; ++i)
-      declared = strcmp(_declared[i].key, key) == 0;
+      declared = _declared[i].device == device &&
+                 strcmp(_declared[i].key, key) == 0;
     if (!declared || !kv.value().is<const char *>())
       return false;
     const char *value = kv.value().as<const char *>();
@@ -306,11 +334,21 @@ bool NessoWiFiManager::merge_settings(char (&json)[SETTINGS_MAX],
 }
 
 void NessoWiFiManager::resolve_settings() {
-  JsonDocument doc;
-  deserializeJson(doc, _current.settings); // unset: every key falls back
-  for (size_t i = 0; i < _n_declared; ++i)
+  JsonDocument net, dev;
+  deserializeJson(net, _current.settings); // unset: every key falls back
+  deserializeJson(dev, _device_settings);
+  for (size_t i = 0; i < _n_declared; ++i) {
+    const JsonDocument &doc = _declared[i].device ? dev : net;
     strlcpy(_values[i], doc[_declared[i].key] | _declared[i].fallback,
             VALUE_MAX);
+  }
+}
+
+void NessoWiFiManager::save_device_settings() {
+  Preferences prefs;
+  prefs.begin(DEVICE_NAMESPACE, false);
+  prefs.putString("settings", _device_settings);
+  prefs.end();
 }
 
 // ---------------------------------------------------------------------------
@@ -322,10 +360,6 @@ void NessoWiFiManager::begin() {
 
   WiFi.persistent(false); // the list below is the only store of credentials
   WiFi.mode(WIFI_STA);
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
-  snprintf(_device_name, sizeof(_device_name), "Nesso-%02X%02X", mac[4],
-           mac[5]);
 
   _attempt_event_id = WiFi.onEvent(
       [](arduino_event_id_t, arduino_event_info_t info) {
@@ -477,10 +511,13 @@ void NessoWiFiManager::setup_mode(const char *message) {
       }
     }
 
-    if (g_edits.take(cmd)) { // {"ssid":..., "settings":{...}} for a saved one
+    // {"ssid":..., "settings":{...}} for a saved network; without "ssid",
+    // the device-wide settings.
+    if (g_edits.take(cmd)) {
       JsonDocument doc;
-      const char *ssid =
-          deserializeJson(doc, cmd) ? nullptr : doc["ssid"] | (const char *)nullptr;
+      const bool bad = deserializeJson(doc, cmd) || !doc.is<JsonObject>();
+      const bool device = !bad && !doc["ssid"].is<const char *>();
+      const char *ssid = device ? nullptr : doc["ssid"].as<const char *>();
       size_t i = 0;
       while (ssid && i < _count && strcmp(_list[i].ssid, ssid) != 0)
         ++i;
@@ -489,11 +526,23 @@ void NessoWiFiManager::setup_mode(const char *message) {
         entry = _list[i];
       if (state != State::idle) {
         ble_status("failed:busy");
-      } else if (!ssid) {
+      } else if (bad || (device && !doc["ssid"].isNull())) {
         ble_status("failed:bad_request");
+      } else if (device) {
+        char json[SETTINGS_MAX];
+        memcpy(json, _device_settings, sizeof(json));
+        if (!merge_settings(json, doc["settings"], true)) {
+          ble_status("failed:bad_request");
+        } else {
+          memcpy(_device_settings, json, sizeof(json));
+          save_device_settings();
+          ble_status("edited:");
+          strlcpy(status, "Device settings saved", sizeof(status));
+          dirty = true;
+        }
       } else if (i == _count) {
         ble_status("failed:not_saved");
-      } else if (!merge_settings(entry.settings, doc["settings"])) {
+      } else if (!merge_settings(entry.settings, doc["settings"], false)) {
         ble_status("failed:bad_request");
       } else {
         update(i, entry);
@@ -524,7 +573,7 @@ void NessoWiFiManager::setup_mode(const char *message) {
       if (state != State::idle) {
         ble_status("failed:busy");
       } else if (!ssid || !*ssid || strlen(ssid) > 32 || strlen(pass) > 64 ||
-                 !merge_settings(entry.settings, doc["settings"])) {
+                 !merge_settings(entry.settings, doc["settings"], false)) {
         ble_status("failed:bad_request");
       } else {
         start_attempt(entry);
@@ -748,6 +797,7 @@ void NessoWiFiManager::ble_publish_saved(size_t offset) {
   JsonDocument doc;
   doc["total"] = _count;
   doc["offset"] = offset;
+  doc["device"] = serialized(_device_settings[0] ? _device_settings : "{}");
   JsonArray networks = doc["networks"].to<JsonArray>();
   for (size_t i = offset; i < _count; ++i) {
     JsonObject n = networks.add<JsonObject>();

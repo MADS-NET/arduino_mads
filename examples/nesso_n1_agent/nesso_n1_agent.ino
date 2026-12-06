@@ -8,14 +8,20 @@
 //   or both, in which case the room is tried first and the address is the
 //   fallback. `nesso-wifi` asks for them when adding a network and edits
 //   them later (saved-networks menu, or `--edit SSID --set room=lab`).
-// * Publishes IMU and GPIO readings on `nesso/sensors` (default 100 Hz, max
+// * The agent's name, which is also its mads.ini section and the root of its
+//   topics, is the board's name (`Nesso-XXXX`, as shown in WiFi setup) unless
+//   one is set with `nesso-wifi --set name=...`; it is the same on every
+//   network.
+// * Publishes IMU and GPIO readings on `<name>/sensors` (default 100 Hz, max
 //   400 Hz, which sends several samples per message: see batch_to_json())
-//   and battery, temperatures, WiFi and system state on `nesso/system`
+//   and battery, temperatures, WiFi and system state on `<name>/system`
 //   (default and max 1 Hz). A `pub_topic` string in this agent's mads.ini
-//   section replaces the `nesso` prefix.
+//   section replaces the `<name>` root.
 // * Your own inputs (GPIO, QWIIC, Grove) go in user_inputs.cpp.
 // * The buzzer plays two rising tones when the broker link comes up, two
 //   falling ones when it goes down.
+// * The green LED blips once for each `<name>/system` message the broker
+//   took, so it blinks at the system rate while the link is up.
 // * Display: swipe left/right through the sensors, system and MADS screens;
 //   on the first two, swipe up/down to pick that topic's publish rate (saved
 //   across reboots); on the MADS screen, swipe up to pick a room among those
@@ -40,10 +46,12 @@
 #include <Preferences.h>
 #include <atomic>
 
-const char *AGENT_NAME = "nesso_n1"; // section looked up in mads.ini
-const char *TOPIC_PREFIX = "nesso"; // overridden by pub_topic in mads.ini
+// The agent's name (its mads.ini section, and the topics' root unless
+// pub_topic overrides it): the `name` device setting. Set in setup().
+const char *g_agent_name = "";
 // Filled by set_topics(); stable buffers, as publish() and the UI keep them.
-char g_sensors_topic[48], g_system_topic[48];
+// Room for a 63-byte name (the setting's limit) and "/sensors".
+char g_sensors_topic[72], g_system_topic[72];
 // Set by the publisher from the broker's settings, read by the UI.
 std::atomic<bool> g_topics_from_settings{false};
 std::atomic<uint32_t> g_period_ms{0}; // the broker's `period`, 0 if none
@@ -57,13 +65,15 @@ NessoWiFiManager wifi(display, touch);
 Ui ui(display, g_sensors_topic, g_system_topic);
 Mads::Agent agent;
 
-// The broker in use, and how it was found (reported on nesso/system).
+// The broker in use, and how it was found (reported on <name>/system).
 const char *g_broker = "";
 char g_broker_ip[16] = "";
 uint16_t g_broker_port = 0;
 const char *g_broker_via = "none";
 
 constexpr uint32_t SCREEN_TIMEOUT_MS = 30000;
+constexpr uint32_t BLIP_MS = 30;    // LED on-time per system publish
+std::atomic<bool> g_blip{false};    // set by the publisher, consumed by loop()
 std::atomic<bool> g_screen_on{true};
 constexpr uint32_t CATCH_UP_US = 20000; // lateness made up before skipping
 constexpr uint32_t BATCH_PERIOD_US = 10000; // 400 Hz: ~4 samples a message
@@ -213,7 +223,9 @@ void publisher(void *) {
         pub["period_ms"] = g_period_ms.load();
       doc["sys"]["screen"] = g_screen_on.load();
       add_user_inputs(doc, true);
-      if (!agent.publish(doc, g_system_topic))
+      if (agent.publish(doc, g_system_topic))
+        g_blip = true;
+      else
         ++failures;
       next_y += period_y;
       if (int32_t(micros() - next_y) > int32_t(period_y))
@@ -285,11 +297,11 @@ void find_broker() {
 }
 
 void setup() {
-  set_topics(TOPIC_PREFIX);
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0); // don't stall when no terminal is reading USB
 
-  display.begin();
+  display.begin(); // also makes LED_BUILTIN an output, lit
+  digitalWrite(LED_BUILTIN, HIGH); // active low: off until the first blip
   display.setRotation(1);
   touch.begin();
   wifi.set_buttons(CONFIRM_BUTTON, NEXT_BUTTON);
@@ -298,7 +310,12 @@ void setup() {
   wifi.add_setting("room", "MADS discovery room (blank: none)");
   wifi.add_setting("address", "MADS broker address (blank: none)");
   wifi.add_setting("port", "MADS broker settings port", "9092");
+  // One for the board, not per network.
+  wifi.add_device_setting("name", "MADS agent name and topic root",
+                          wifi.device_name());
   wifi.begin(); // returns once connected
+  g_agent_name = wifi.setting("name");
+  set_topics(g_agent_name);
 
   const bool imu_ok = telemetry_begin();
   user_inputs.begin();
@@ -306,7 +323,7 @@ void setup() {
   load_rates();
   ui.begin();
   SystemSample y;
-  read_system(y); // so the first nesso/system publish is not all zeros
+  read_system(y); // so the first <name>/system publish is not all zeros
   g_system = y;
 
   find_broker();
@@ -318,10 +335,11 @@ void setup() {
   // Settings fetch can fail if the broker is not up yet; publish() keeps
   // retrying, so carry on either way.
   agent.begin(wifi.ssid(), wifi.password(), g_broker, g_broker_port,
-              AGENT_NAME, g_sensors_topic);
-  Serial.printf("WiFi %s, IP %s, broker %s:%u via %s, IMU %s\n", wifi.ssid(),
-                WiFi.localIP().toString().c_str(), g_broker, g_broker_port,
-                g_broker_via, imu_ok ? "ok" : "FAILED");
+              g_agent_name, g_sensors_topic);
+  Serial.printf("Agent %s, WiFi %s, IP %s, broker %s:%u via %s, IMU %s\n",
+                g_agent_name, wifi.ssid(), WiFi.localIP().toString().c_str(),
+                g_broker, g_broker_port, g_broker_via,
+                imu_ok ? "ok" : "FAILED");
 
   xTaskCreate(publisher, "publisher", 8192, nullptr, 2, nullptr);
 }
@@ -332,9 +350,9 @@ void draw_ui() {
   const SystemSample y = g_system;
   const PubStats p = g_stats;
   portEXIT_CRITICAL(&g_mux);
-  const MadsInfo m = {AGENT_NAME,         wifi.setting("room"),
-                      g_broker,           g_broker_port,
-                      g_broker_via,       g_topics_from_settings,
+  const MadsInfo m = {g_agent_name, wifi.setting("room"),
+                      g_broker,     g_broker_port,
+                      g_broker_via, g_topics_from_settings,
                       g_period_ms};
   ui.draw(s, y, p, m, g_sensors_mhz / 1000.0f, g_system_mhz / 1000.0f);
 }
@@ -441,6 +459,21 @@ void loop() {
     tone(BEEP_PIN, connected ? low : high, 90);
     tone(BEEP_PIN, 0, 40);
     tone(BEEP_PIN, connected ? high : low, 140);
+  }
+
+  // LED blip per system publish. The LED is on the I/O expander, so the
+  // publisher task (which must not wait on I2C) only flags it.
+  static uint32_t blip_start = 0;
+  static bool led_on = false;
+  if (g_blip.exchange(false)) {
+    I2cGuard bus;
+    digitalWrite(LED_BUILTIN, LOW);
+    led_on = true;
+    blip_start = millis();
+  } else if (led_on && millis() - blip_start >= BLIP_MS) {
+    I2cGuard bus;
+    digitalWrite(LED_BUILTIN, HIGH);
+    led_on = false;
   }
 
   static uint32_t last_system = 0;

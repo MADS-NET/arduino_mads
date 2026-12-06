@@ -152,8 +152,12 @@ self-contained MADS sensor node:
   room is tried first, the address is the fallback. `nesso-wifi` asks for
   them when adding a network (the sketch declares them, the CLI stays
   generic) and edits them later: `nesso-wifi --edit <SSID> --set room=lab`.
-  `nesso/system` reports which broker was used and how it was found.
-* **`nesso/sensors`**, 100 Hz by default, up to 400 Hz: accelerometer (`acc`, g)
+  `<name>/system` reports which broker was used and how it was found.
+* **Agent name**: the board's name, `Nesso-XXXX` (the last two bytes of its
+  MAC, as shown on the WiFi setup screen), unless set with
+  `nesso-wifi --set name=lab-imu`. It is one setting for the board, not per
+  network. It is the agent's `mads.ini` section and the root of its topics.
+* **`<name>/sensors`**, 100 Hz by default, up to 400 Hz: accelerometer (`acc`, g)
   and gyroscope (`gyr`, deg/s) as `[x, y, z]` arrays, and raw readings of the
   D1-D3 and Grove pins (`gpio`). Up to 200 Hz each message is one sample. At
   400 Hz each message is a batch, usually 6-8 samples:
@@ -168,7 +172,7 @@ self-contained MADS sensor node:
   `gpio` is read once per message. The IMU clock runs about 1% fast against
   `millis` on the board tested (404 samples/s), so for long recordings use
   `millis` to correct the time base.
-* **`nesso/system`**, up to 1 Hz: battery (voltage, current, charge, capacity,
+* **`<name>/system`**, up to 1 Hz: battery (voltage, current, charge, capacity,
   time to empty/full, health, charging state, USB power), chip, IMU and
   gauge temperatures, WiFi and memory.
 * **Display**: swipe left/right through three screens: sensors, system and
@@ -184,17 +188,17 @@ self-contained MADS sensor node:
   screen sleeps after 30 s without a touch or a button press; a touch or the
   yellow button wakes it, without doing anything else. On the two main
   screens the yellow button toggles it. On battery this measured 130 mA with
-  the screen on and 97 mA with it off; `nesso/system` reports `sys.screen`.
+  the screen on and 97 mA with it off; `<name>/system` reports `sys.screen`.
 * **Buzzer**: two rising tones when the broker link comes up, two falling
   ones when it drops.
-* **Topic prefix**: `nesso` unless the broker's `mads.ini` gives the agent's
-  section a `pub_topic`, e.g. `[nesso_n1]` / `pub_topic = "lab1"` for
+* **Topic root**: the agent name unless the broker's `mads.ini` gives the
+  agent's section a `pub_topic`, e.g. `[Nesso-D948]` / `pub_topic = "lab1"` for
   `lab1/sensors` and `lab1/system`. It is read once per boot, when the
   settings arrive.
 * **Rate from the broker**: a `period` (ms) in the same section forces the
   sensors rate to the listed one nearest 1000/period Hz (`period = 7` gives
   100 Hz). The picker then explains instead of changing it, and the rate
-  saved on the board is kept for when `period` is gone. `nesso/system`
+  saved on the board is kept for when `period` is gone. `<name>/system`
   reports `pub.period_ms`.
 * **Your own inputs**: `user_inputs.cpp` has three empty methods: `begin()`,
   `sensors(msg)` and `system(msg)`. Whatever they add to `msg` goes out with

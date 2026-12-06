@@ -157,10 +157,11 @@ struct Network {
   int auth; // 0 open, 1 personal, 2 enterprise
 };
 
-// A per-network setting declared by the sketch running on the Nesso.
+// A setting declared by the sketch running on the Nesso: per network, or one
+// for the whole device (`device`, never required).
 struct Setting {
   std::string key, label, fallback;
-  bool required = false;
+  bool required = false, device = false;
 };
 using Settings = std::map<std::string, std::string>;
 
@@ -174,6 +175,12 @@ struct Session {
   StatusMonitor status;
   std::chrono::seconds timeout;
   std::vector<Setting> schema; // read once after connecting
+  Settings device;             // stored device-wide values, from fetch_saved
+
+  bool has_device_settings() const {
+    return std::any_of(schema.begin(), schema.end(),
+                       [](auto &d) { return d.device; });
+  }
 
   void write(const std::string &uuid, const std::string &data) {
     dev.write_request(ServiceUuid, uuid, SimpleBLE::ByteArray(data));
@@ -281,6 +288,11 @@ std::optional<std::vector<SavedNetwork>> fetch_saved(Session &s) {
     }
     auto j = Json::parse(s.read(SavedUuid));
     total = j.at("total");
+    if (j.contains("device")) {
+      s.device.clear();
+      for (auto &[k, v] : j.at("device").items())
+        s.device[k] = v.get<std::string>();
+    }
     size_t before = all.size();
     for (auto &e : j.at("networks")) {
       SavedNetwork n{e.at("ssid"), {}};
@@ -298,8 +310,10 @@ std::optional<std::vector<SavedNetwork>> fetch_saved(Session &s) {
 // Reads the declared settings; an empty schema disables every settings prompt.
 void read_schema(Session &s) {
   for (auto &e : Json::parse(s.read(SchemaUuid))) {
-    bool required = e.size() > 3 && e.at(3).is_boolean() && e.at(3).get<bool>();
-    s.schema.push_back({e.at(0), e.at(1), e.at(2), required});
+    auto flag = [&](size_t i) {
+      return e.size() > i && e.at(i).is_boolean() && e.at(i).get<bool>();
+    };
+    s.schema.push_back({e.at(0), e.at(1), e.at(2), flag(3), flag(4)});
   }
 }
 
@@ -320,33 +334,51 @@ Settings stored_settings(const std::vector<SavedNetwork> &saved,
   return {};
 }
 
+// The settings of one scope (per network, or the device's), on one line.
+void print_settings(const Session &s, const Settings &stored, bool device) {
+  bool first = true;
+  for (auto &d : s.schema) {
+    if (d.device != device)
+      continue;
+    auto [v, dflt] = effective(d, stored);
+    fmt::print("{}{}={}{}", first ? "   " : "  ", d.key, v,
+               dflt ? " (default)" : "");
+    first = false;
+  }
+  fmt::print("\n");
+}
+
 void print_saved(const Session &s, const std::vector<SavedNetwork> &saved) {
+  if (s.has_device_settings()) {
+    fmt::print("Device");
+    print_settings(s, s.device, true);
+  }
   if (saved.empty())
     std::cout << "No saved networks" << std::endl;
   for (size_t i = 0; i < saved.size(); ++i) {
     fmt::print("{:>3}  {}", i + 1, saved[i].ssid);
-    for (size_t k = 0; k < s.schema.size(); ++k) {
-      auto [v, dflt] = effective(s.schema[k], saved[i].settings);
-      fmt::print("{}{}={}{}", k == 0 ? "   " : "  ", s.schema[k].key, v,
-                 dflt ? " (default)" : "");
-    }
-    fmt::print("\n");
+    print_settings(s, saved[i].settings, false);
   }
 }
 
-// Sends a SETTINGS edit; true on success.
+// Sends a SETTINGS edit for a saved network, or for the device's own
+// settings when `ssid` is empty (no SSID can be); true on success.
 bool send_settings(Session &s, const std::string &ssid,
                    const Settings &settings) {
-  Json j = {{"ssid", ssid}, {"settings", settings}};
+  Json j = {{"settings", settings}};
+  if (!ssid.empty())
+    j["ssid"] = ssid;
+  const std::string what =
+      ssid.empty() ? "the device settings" : fmt::format("\"{}\"", ssid);
   s.status.clear();
   s.write(SettingsUuid, j.dump());
   auto r = s.status.wait({"edited:", "failed:", "disconnected"}, 20s);
   if (!r)
     fail("No answer from the Nesso within 20 s.");
   else if (starts_with(*r, "edited:"))
-    say(rang::fg::green, "Updated settings of \"{}\"", ssid);
+    say(rang::fg::green, "Updated {}", what);
   else if (starts_with(*r, "failed:"))
-    fail("Cannot edit \"{}\": {}.", ssid, reason_text(r->substr(7)));
+    fail("Cannot edit {}: {}.", what, reason_text(r->substr(7)));
   else
     fail("Lost the BLE connection before an answer arrived.");
   return r && starts_with(*r, "edited:");
@@ -406,9 +438,7 @@ bool forget_all(Session &s) {
 int manage_saved(Session &s, const cxxopts::ParseResult &opt,
                  const Settings &sets) {
   int rc = 0;
-  if (opt.count("edit")) {
-    if (!check_keys(s, sets))
-      return 1;
+  if (opt.count("edit") && !sets.empty()) {
     for (auto &d : s.schema) // an empty value resets to the default
       if (d.required && sets.count(d.key) && sets.at(d.key).empty()) {
         fail("Setting '{}' ({}) is required and cannot be reset.", d.key,
@@ -439,12 +469,16 @@ int manage_saved(Session &s, const cxxopts::ParseResult &opt,
   return rc;
 }
 
-// Prompts for new values of a saved network's settings and sends the changed
-// ones. Enter keeps the value, "-" resets it to the default.
-bool edit_saved(Session &s, const SavedNetwork &net) {
+// Prompts for new values of a saved network's settings (or, with an empty
+// `ssid`, the device's) and sends the changed ones. Enter keeps the value,
+// "-" resets it to the default.
+bool edit_settings(Session &s, const std::string &ssid,
+                   const Settings &stored) {
   Settings changes;
   for (auto &d : s.schema) {
-    auto [cur, dflt] = effective(d, net.settings);
+    if (d.device != ssid.empty())
+      continue;
+    auto [cur, dflt] = effective(d, stored);
     for (;;) {
       auto a = read_line(fmt::format("{} [{}]: ", d.label, cur));
       if (!a)
@@ -466,7 +500,7 @@ bool edit_saved(Session &s, const SavedNetwork &net) {
     std::cout << "No changes" << std::endl;
     return true;
   }
-  return send_settings(s, net.ssid, changes);
+  return send_settings(s, ssid, changes);
 }
 
 // Interactive "Saved networks" screen; returns when the user goes back.
@@ -477,17 +511,26 @@ void saved_screen(Session &s) {
       return;
     std::cout << "Saved networks" << std::endl;
     print_saved(s, *saved);
-    auto c = read_line(s.schema.empty()
-                           ? "Number to forget, [a]ll, [b]ack: "
-                           : "Number to forget, e<number> to edit, [a]ll, "
-                             "[b]ack: ");
+    const bool net_settings = std::any_of(
+        s.schema.begin(), s.schema.end(), [](auto &d) { return !d.device; });
+    auto c = read_line(fmt::format(
+        "Number to forget, {}{}[a]ll, [b]ack: ",
+        net_settings ? "e<number> to edit, " : "",
+        s.has_device_settings() ? "[d]evice settings, " : ""));
     if (!c || c->empty() || lower(*c)[0] == 'b')
       return;
-    if (lower(*c)[0] == 'e' && !s.schema.empty()) {
+    if (lower(*c)[0] == 'd' && s.has_device_settings()) {
+      if (!edit_settings(s, "", s.device) && Interrupted)
+        return;
+      continue;
+    }
+    if (lower(*c)[0] == 'e' && net_settings) {
       size_t n = std::strtoul(c->c_str() + 1, nullptr, 10);
       if (n < 1 || n > saved->size())
         fail("Invalid choice.");
-      else if (!edit_saved(s, (*saved)[n - 1]) && Interrupted)
+      else if (!edit_settings(s, (*saved)[n - 1].ssid,
+                              (*saved)[n - 1].settings) &&
+               Interrupted)
         return;
       continue;
     }
@@ -520,7 +563,7 @@ void print_networks(const std::vector<Network> &nets) {
   }
 }
 
-// Prompts each declared setting for `ssid`; Enter keeps the current value
+// Prompts each per-network setting for `ssid`; Enter keeps the current value
 // (stored on the Nesso, else the fallback). Required settings must end up
 // non-empty; optional ones may be left empty.
 std::optional<Settings> ask_settings(Session &s, const std::string &ssid) {
@@ -530,6 +573,8 @@ std::optional<Settings> ask_settings(Session &s, const std::string &ssid) {
   auto saved = fetch_saved(s);
   Settings stored = saved ? stored_settings(*saved, ssid) : Settings{};
   for (auto &d : s.schema) {
+    if (d.device)
+      continue;
     auto cur = effective(d, stored).first;
     for (;;) {
       auto a = read_line(fmt::format("{} [{}]: ", d.label, cur));
@@ -624,8 +669,6 @@ bool is_nesso(SimpleBLE::Peripheral &p) {
 // --ssid with --set values: every required setting must be given or stored.
 int join_ssid(Session &s, const cxxopts::ParseResult &opt,
               const Settings &sets) {
-  if (!check_keys(s, sets))
-    return 1;
   auto ssid = opt["ssid"].as<std::string>();
   Settings stored;
   if (std::any_of(s.schema.begin(), s.schema.end(),
@@ -648,6 +691,36 @@ int join_ssid(Session &s, const cxxopts::ParseResult &opt,
   return !send_credentials(s, ssid, opt["password"].as<std::string>(), sets);
 }
 
+// Device-wide --set values are applied first, in any mode (before a join,
+// which closes the link); per-network ones need --ssid or --edit. Then the
+// requested mode runs; --set alone ends after the device settings.
+int with_settings(Session &s, const cxxopts::ParseResult &opt,
+                  const Settings &sets) {
+  if (!check_keys(s, sets))
+    return 1;
+  Settings device, network;
+  for (auto &[k, v] : sets)
+    (std::find_if(s.schema.begin(), s.schema.end(),
+                  [&](auto &d) { return d.key == k; })
+             ->device
+         ? device
+         : network)[k] = v;
+  const bool manage = opt.count("forget") || opt.count("forget-all") ||
+                      opt.count("saved") || opt.count("edit");
+  if (!network.empty() && !opt.count("ssid") && !opt.count("edit")) {
+    fail("Setting '{}' is per network: add --ssid or --edit SSID.",
+         network.begin()->first);
+    return 1;
+  }
+  if (!device.empty() && !send_settings(s, "", device))
+    return 1;
+  if (manage)
+    return manage_saved(s, opt, network);
+  if (opt.count("ssid"))
+    return join_ssid(s, opt, network);
+  return device.empty() ? interactive(s) : 0;
+}
+
 int run(const cxxopts::ParseResult &opt) {
   bool manage = opt.count("forget") || opt.count("forget-all") ||
                 opt.count("saved") || opt.count("edit");
@@ -662,10 +735,6 @@ int run(const cxxopts::ParseResult &opt) {
   }
   if (opt.count("edit") && !opt.count("set")) {
     fail("--edit requires at least one --set KEY=VALUE.");
-    return 1;
-  }
-  if (opt.count("set") && !opt.count("ssid") && !opt.count("edit")) {
-    fail("--set requires --ssid or --edit.");
     return 1;
   }
   Settings sets;
@@ -728,7 +797,7 @@ int run(const cxxopts::ParseResult &opt) {
     }
   }
 
-  Session s{found[pick], {}, std::chrono::seconds(opt["timeout"].as<int>()), {}};
+  Session s{found[pick], {}, std::chrono::seconds(opt["timeout"].as<int>()), {}, {}};
   fmt::print("Connecting to {}...\n", s.dev.identifier());
   s.dev.set_callback_on_disconnected([&s] { s.status.set("disconnected"); });
   s.dev.connect();
@@ -744,9 +813,7 @@ int run(const cxxopts::ParseResult &opt) {
         s.status.set(std::string(v));
       });
       read_schema(s);
-      rc = manage              ? manage_saved(s, opt, sets)
-           : opt.count("ssid") ? join_ssid(s, opt, sets)
-                               : interactive(s);
+      rc = with_settings(s, opt, sets);
     }
   } catch (const std::exception &e) {
     fail("Error: {}", e.what());
@@ -774,7 +841,7 @@ int main(int argc, char **argv) {
     ("password", "Network password (with --ssid; default: open network)", cxxopts::value<std::string>()->default_value(""))
     ("scan-time", "Seconds of BLE scanning", cxxopts::value<int>()->default_value("5"))
     ("timeout", "Seconds to wait for the connection result", cxxopts::value<int>()->default_value("30"))
-    ("set", "Per-network setting declared by the Nesso sketch (with --ssid or --edit; repeatable; with --edit an empty value resets to the default)", cxxopts::value<std::vector<std::string>>(), "KEY=VALUE")
+    ("set", "Setting declared by the Nesso sketch (repeatable): a device-wide one (e.g. name) on its own or with any option, a per-network one with --ssid or --edit; an empty value resets to the default", cxxopts::value<std::vector<std::string>>(), "KEY=VALUE")
     ("edit", "Edit the settings of a saved network (needs --set)", cxxopts::value<std::string>(), "SSID")
     ("forget", "Forget this saved network (repeatable)", cxxopts::value<std::vector<std::string>>(), "SSID")
     ("forget-all", "Forget every saved network")

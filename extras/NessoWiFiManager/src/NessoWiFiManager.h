@@ -75,18 +75,29 @@ public:
   bool add_setting(const char *key, const char *label,
                    const char *fallback = "", bool required = false);
 
-  /// A declared setting's value for the network in use: what was stored with
-  /// it, else the fallback; "" for an undeclared key. Valid after begin(), and
-  /// the pointer stays valid (safe to keep, as Mads::Agent::begin does).
+  /// Declares a device-wide setting: one value for the board whatever the
+  /// network, e.g. its name on a server. `nesso-wifi --set KEY=VALUE` edits it
+  /// (no SSID needed) and "" puts it back to the fallback, so it is never
+  /// required. Same rules as add_setting(), with which it shares the 8 slots
+  /// and the keys; stored apart from the networks, so forget_all() keeps it.
+  bool add_device_setting(const char *key, const char *label,
+                          const char *fallback = "");
+
+  /// A declared setting's value: for a per-network one, what was stored with
+  /// the network in use; for a device-wide one, what was stored for the
+  /// board; else the fallback; "" for an undeclared key. Valid after begin(),
+  /// and the pointer stays valid (safe to keep, as Mads::Agent::begin does).
   const char *setting(const char *key) const;
 
-  /// Stores a declared setting for the network in use, as nesso-wifi would;
-  /// "" puts it back to its fallback. Takes effect at once for setting().
-  /// False for an undeclared key, a value of 64 bytes or more, or when the
-  /// network's settings would exceed 255 bytes of JSON. Call after begin().
+  /// Stores a declared per-network setting for the network in use, as
+  /// nesso-wifi would; "" puts it back to its fallback. Takes effect at once
+  /// for setting(). False for an undeclared or device-wide key, a value of 64
+  /// bytes or more, or when the network's settings would exceed 255 bytes of
+  /// JSON. Call after begin().
   bool set_setting(const char *key, const char *value);
 
   /// BLE name advertised in setup mode: "Nesso-" + last 2 bytes of the MAC.
+  /// Valid from construction, so it can be a setting's fallback.
   const char *device_name() const { return _device_name; }
 
   size_t count() const { return _count; }
@@ -117,7 +128,11 @@ private:
   void remember(const Network &entry);
   void update(size_t i, const Network &entry);
   void schema_json(JsonDocument &doc) const;
-  bool merge_settings(char (&json)[SETTINGS_MAX], JsonVariantConst changes) const;
+  bool declare(const char *key, const char *label, const char *fallback,
+               bool required, bool device);
+  bool merge_settings(char (&json)[SETTINGS_MAX], JsonVariantConst changes,
+                      bool device) const;
+  void save_device_settings();
   void resolve_settings();
   bool boot_window();
   bool join(const Network &network);
@@ -159,7 +174,7 @@ private:
 
   struct Declared {
     const char *key, *label, *fallback;
-    bool required;
+    bool required, device;
   };
   Declared _declared[MAX_SETTINGS] = {};
   size_t _n_declared = 0;
@@ -169,6 +184,7 @@ private:
   uint8_t _slot[MAX_NETWORKS] = {}; // NVS record of each _list entry
   size_t _count = 0;
   Network _current = {};
+  char _device_settings[SETTINGS_MAX] = {}; // JSON object, or ""
   char _device_name[16] = {};
 
   Network _attempt = {};
