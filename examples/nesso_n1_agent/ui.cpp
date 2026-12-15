@@ -10,6 +10,7 @@ constexpr int W = 240;
 
 constexpr int N_SENSOR = sizeof(SENSOR_RATES) / sizeof(SENSOR_RATES[0]);
 constexpr int N_SYSTEM = sizeof(SYSTEM_RATES) / sizeof(SYSTEM_RATES[0]);
+constexpr int N_QUEUE = sizeof(QUEUE_SIZES) / sizeof(QUEUE_SIZES[0]);
 
 int nearest(const float *rates, int n, float hz) {
   int best = 0;
@@ -21,14 +22,47 @@ int nearest(const float *rates, int n, float hz) {
 
 void hz_text(char *buf, size_t n, float hz) { snprintf(buf, n, "%g Hz", hz); }
 
-const char *const TITLES[] = {"SENSORS", "SYSTEM", "MADS"};
+const char *const TITLES[] = {"SENSORS", "SYSTEM", "MADS", "LINK"};
 
 void duration_text(char *buf, size_t n, uint32_t minutes) {
   snprintf(buf, n, "%luh%02lu", (unsigned long)(minutes / 60),
            (unsigned long)(minutes % 60));
 }
 
+// One labelled Font2 row, with an optional note on the right; y moves down.
+void row(lgfx::LGFX_Sprite &g, int &y, int x, const char *label,
+         const char *value, uint16_t color, const char *note) {
+  g.setTextDatum(textdatum_t::top_left);
+  g.setTextColor(DIM);
+  if (label)
+    g.drawString(label, 6, y);
+  g.setTextColor(color);
+  g.drawString(value, x, y);
+  if (note) {
+    g.setTextDatum(textdatum_t::top_right);
+    g.setTextColor(DIM);
+    g.drawString(note, W - 6, y);
+  }
+  y += 17;
+}
+
 } // namespace
+
+Ui::Choices Ui::choices() const {
+  switch (_screen) {
+  case Screen::sensors: return {SENSOR_RATES, N_SENSOR};
+  case Screen::system: return {SYSTEM_RATES, N_SYSTEM};
+  default: return {QUEUE_SIZES, N_QUEUE}; // the link screen
+  }
+}
+
+float Ui::current(const Settings &s) const {
+  switch (_screen) {
+  case Screen::sensors: return s.sensors_hz;
+  case Screen::system: return s.system_hz;
+  default: return float(s.queue);
+  }
+}
 
 bool Ui::room_scan_requested() {
   const bool r = _room_scan_request;
@@ -72,12 +106,9 @@ float nearest_sensor_rate(float hz) {
   return SENSOR_RATES[nearest(SENSOR_RATES, N_SENSOR, hz)];
 }
 
-bool Ui::handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,
-                float &system_hz) {
+bool Ui::handle(NessoGestures::Gesture g, bool confirm, Settings &s) {
   using G = NessoGestures::Gesture;
-  const bool sensors = _screen == Screen::sensors;
-  const float *rates = sensors ? SENSOR_RATES : SYSTEM_RATES;
-  const int n = sensors ? N_SENSOR : N_SYSTEM;
+  const Choices c = choices();
 
   if (_room_mode == RoomMode::scanning)
     return false; // the scan blocks the loop anyway
@@ -108,49 +139,62 @@ bool Ui::handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,
     else if (g == G::swipe_up && _screen == Screen::mads) {
       _room_mode = RoomMode::scanning;
       _room_scan_request = true;
+    } else if (g == G::tap && _screen == Screen::link) {
+      s.wifi_sleep = !s.wifi_sleep;
+      return true;
     } else if ((g == G::swipe_up || g == G::swipe_down) &&
                _screen != Screen::mads) {
       _picking = true;
-      _choice = nearest(rates, n, sensors ? sensors_hz : system_hz);
+      _choice = nearest(c.values, c.n, current(s));
     }
     return false;
   }
 
-  if (sensors && _sensors_locked) { // the broker's period decides: just close
+  if (_screen == Screen::sensors && _sensors_locked) { // the broker decides
     if (g == G::swipe_left || g == G::swipe_right || g == G::tap || confirm)
       _picking = false;
     return false;
   }
 
-  if (g == G::swipe_up && _choice > 0) // up = faster
+  if (g == G::swipe_up && _choice > 0) // up = faster, or a bigger queue
     --_choice;
-  else if (g == G::swipe_down && _choice < n - 1)
+  else if (g == G::swipe_down && _choice < c.n - 1)
     ++_choice;
   else if (g == G::swipe_left || g == G::swipe_right)
     _picking = false; // cancel
   else if (g == G::tap || confirm) {
     _picking = false;
-    (sensors ? sensors_hz : system_hz) = rates[_choice];
+    const float v = c.values[_choice];
+    if (_screen == Screen::sensors)
+      s.sensors_hz = v;
+    else if (_screen == Screen::system)
+      s.system_hz = v;
+    else
+      s.queue = uint32_t(v);
     return true;
   }
   return false;
 }
 
 void Ui::draw(const SensorSample &s, const SystemSample &y, const PubStats &p,
-              const MadsInfo &m, float sensors_hz, float system_hz) {
+              const MadsInfo &m, const Settings &set) {
   const bool sensors = _screen == Screen::sensors;
   _canvas.fillScreen(BG);
   header(TITLES[int(_screen)],
-         _screen == Screen::mads ? -1 : sensors ? sensors_hz : system_hz,
+         sensors                      ? set.sensors_hz
+         : _screen == Screen::system ? set.system_hz
+                                      : -1,
          p.connected);
   if (_picking && sensors && _sensors_locked)
-    draw_locked_picker(sensors_hz, m.period_ms);
+    draw_locked_picker(set.sensors_hz, m.period_ms);
   else if (_picking)
-    draw_picker(sensors ? sensors_hz : system_hz);
+    draw_picker(current(set));
   else if (sensors)
     draw_sensors(s, p);
   else if (_screen == Screen::system)
     draw_system(y);
+  else if (_screen == Screen::link)
+    draw_link(set, p);
   else if (_room_mode != RoomMode::off)
     draw_rooms();
   else
@@ -278,29 +322,33 @@ void Ui::draw_system(const SystemSample &y) {
 
 void Ui::draw_picker(float current) {
   auto &g = _canvas;
-  const bool sensors = _screen == Screen::sensors;
-  const float *rates = sensors ? SENSOR_RATES : SYSTEM_RATES;
-  const int n = sensors ? N_SENSOR : N_SYSTEM;
+  const Choices c = choices();
+  const bool queue = _screen == Screen::link;
   char buf[48]; // topic names can be long
+  auto text = [&](float v) {
+    if (queue)
+      snprintf(buf, sizeof(buf), "%g", v);
+    else
+      hz_text(buf, sizeof(buf), v);
+    return buf;
+  };
 
   g.setTextDatum(textdatum_t::middle_center);
   g.setFont(&fonts::Font2);
   g.setTextColor(DIM);
-  snprintf(buf, sizeof(buf), "%s publish rate",
-           sensors ? _sensors_topic : _system_topic);
+  if (queue)
+    strlcpy(buf, "sensors queue, samples", sizeof(buf));
+  else
+    snprintf(buf, sizeof(buf), "%s publish rate",
+             _screen == Screen::sensors ? _sensors_topic : _system_topic);
   g.drawString(buf, W / 2, 32);
-  if (_choice > 0) {
-    hz_text(buf, sizeof(buf), rates[_choice - 1]);
-    g.drawString(buf, W / 2, 50);
-  }
-  if (_choice < n - 1) {
-    hz_text(buf, sizeof(buf), rates[_choice + 1]);
-    g.drawString(buf, W / 2, 104);
-  }
+  if (_choice > 0)
+    g.drawString(text(c.values[_choice - 1]), W / 2, 50);
+  if (_choice < c.n - 1)
+    g.drawString(text(c.values[_choice + 1]), W / 2, 104);
   g.setFont(&fonts::FreeSansBold18pt7b);
-  g.setTextColor(rates[_choice] == current ? FG : ACCENT);
-  hz_text(buf, sizeof(buf), rates[_choice]);
-  g.drawString(buf, W / 2, 77);
+  g.setTextColor(c.values[_choice] == current ? FG : ACCENT);
+  g.drawString(text(c.values[_choice]), W / 2, 77);
 
   g.setFont(&fonts::Font0);
   g.setTextColor(DIM);
@@ -334,48 +382,63 @@ void Ui::draw_mads(const MadsInfo &m) {
   auto &g = _canvas;
   char buf[64];
   g.setFont(&fonts::Font2);
-  constexpr int X = 58, ROW = 17;
+  constexpr int X = 58;
   int y = 27;
-  auto row = [&](const char *label, const char *value, uint16_t color,
-                 const char *note) {
-    g.setTextDatum(textdatum_t::top_left);
-    g.setTextColor(DIM);
-    if (label)
-      g.drawString(label, 6, y);
-    g.setTextColor(color);
-    g.drawString(value, X, y);
-    if (note) {
-      g.setTextDatum(textdatum_t::top_right);
-      g.setTextColor(DIM);
-      g.drawString(note, W - 6, y);
-    }
-    y += ROW;
-  };
 
-  row("agent", m.agent, FG, nullptr);
+  row(g, y, X, "agent", m.agent, FG, nullptr);
   // How the broker was found goes on the room row: the broker row needs its
   // full width for addresses like 192.168.100.200:9092.
   const bool by_room = strcmp(m.via, "room") == 0;
-  row("room", *m.room ? m.room : "not set", *m.room ? FG : DIM,
+  row(g, y, X, "room", *m.room ? m.room : "not set", *m.room ? FG : DIM,
       *m.room ? (by_room ? "in use" : "not used") : nullptr);
   if (*m.broker) {
     snprintf(buf, sizeof(buf), "%s:%u", m.broker, m.port);
-    row("broker", buf, FG, nullptr);
+    row(g, y, X, "broker", buf, FG, nullptr);
   } else {
-    row("broker", "none found", WARN, nullptr);
+    row(g, y, X, "broker", "none found", WARN, nullptr);
   }
   // Topics: accent when the broker's pub_topic renamed them.
   const uint16_t tc = m.topics_from_settings ? ACCENT : FG;
   const char *source = m.topics_from_settings ? "mads.ini" : "default";
-  row("topics", _sensors_topic, tc, source);
-  row(nullptr, _system_topic, tc, nullptr);
+  row(g, y, X, "topics", _sensors_topic, tc, source);
+  row(g, y, X, nullptr, _system_topic, tc, nullptr);
   if (m.period_ms) {
     snprintf(buf, sizeof(buf), "period %lu ms (mads.ini)",
              (unsigned long)m.period_ms);
-    row("rate", buf, WARN, nullptr);
+    row(g, y, X, "rate", buf, WARN, nullptr);
   } else {
-    row("rate", "set on this Nesso", DIM, nullptr);
+    row(g, y, X, "rate", "set on this Nesso", DIM, nullptr);
   }
+}
+
+void Ui::draw_link(const Settings &set, const PubStats &p) {
+  auto &g = _canvas;
+  char buf[32], note[24];
+  g.setFont(&fonts::Font2);
+  constexpr int X = 82;
+  int y = 27;
+
+  row(g, y, X, "WiFi sleep", set.wifi_sleep ? "on" : "off",
+      set.wifi_sleep ? FG : ACCENT,
+      set.wifi_sleep ? "saves power" : "fastest recovery");
+  if (set.queue) {
+    snprintf(buf, sizeof(buf), "%lu samples", (unsigned long)set.queue);
+    snprintf(note, sizeof(note), "%.1f s", set.queue / set.sensors_hz);
+    row(g, y, X, "queue", buf, FG, note);
+  } else {
+    row(g, y, X, "queue", "none", DIM, "stalls lose data");
+  }
+  snprintf(buf, sizeof(buf), "%lu", (unsigned long)p.queued);
+  snprintf(note, sizeof(note), "peak %lu", (unsigned long)p.queue_peak);
+  row(g, y, X, "queued", buf, FG, note);
+  snprintf(buf, sizeof(buf), "%lu", (unsigned long)p.dropped);
+  row(g, y, X, "dropped", buf, p.dropped ? WARN : FG, "samples");
+
+  g.setFont(&fonts::Font0);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.setTextColor(DIM);
+  g.drawString("tap: WiFi sleep on/off", W / 2, 116);
+  g.drawString("up/down: queue size", W / 2, 127);
 }
 
 void Ui::draw_rooms() {

@@ -85,6 +85,20 @@ int main() {
   check(agent.wifi_backoff() == 20,
         "a successful association resets the backoff");
 
+  // Not about WiFi, but it needs the same broker-less Agent: the envelope is
+  // merged into the caller's document before anything is sent. A reading
+  // sent late carries the time it was taken; a document reused without
+  // clear() still gets a fresh stamp from the plain overload (the clock is
+  // well past 7 by now).
+  WiFiClass::force_down = true;
+  doc.clear();
+  doc["v"] = 3;
+  agent.publish(doc, nullptr, 7);
+  check(doc["millis"] == 7, "publish(doc, topic, at_ms) stamps at_ms");
+  agent.publish(doc); // the same document, not cleared
+  check(doc["millis"].is<uint32_t>() && doc["millis"] != 7,
+        "publish(doc) restamps a reused document");
+
   std::printf("test_wifi_backoff: %d checks, %d failures\n", g_checks,
               g_failures);
   return g_failures ? 1 : 0;

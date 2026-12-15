@@ -288,11 +288,15 @@ size_t read_sensor_batch(SensorSample *s, size_t max, uint32_t &dropped) {
     memcpy(s[k].acc, acc[k], sizeof(acc[k]));
     memcpy(s[k].gyr, gyr[k], sizeof(gyr[k]));
   }
-  if (n) { // GPIO once per batch, into the last sample
+  if (n) { // GPIO once per batch, into every sample of it
     SensorSample &last = s[n - 1];
     for (int i = 0; i < 4; ++i)
       last.adc[i] = analogRead(ADC_PINS[i]);
     last.d1 = digitalRead(D1);
+    for (size_t k = 0; k + 1 < n; ++k) {
+      memcpy(s[k].adc, last.adc, sizeof(last.adc));
+      s[k].d1 = last.d1;
+    }
   }
   return n;
 }

@@ -1,6 +1,8 @@
-// Three screens (sensors, system, MADS), cycled by swiping left/right. On the
-// first two, swiping up/down opens the publish-rate picker for that topic; on
-// the MADS screen, swiping up opens the room picker.
+// Four screens (sensors, system, MADS, link), cycled by swiping left/right.
+// On the first two, swiping up/down opens the publish-rate picker for that
+// topic; on the MADS screen, swiping up opens the room picker; on the link
+// screen, a tap toggles WiFi sleep and swiping up/down opens the queue-size
+// picker.
 #pragma once
 
 #include "telemetry.h"
@@ -10,10 +12,21 @@ struct PubStats {
   float sensors_hz; // measured over the last second
   uint32_t failures; // publishes that returned false, since boot
   bool connected;    // MADS PUB link up
+  uint32_t queued, queue_peak, dropped; // the onboard queue: see sample_queue.h
 };
 
 constexpr float SENSOR_RATES[] = {400, 200, 100, 50, 25, 20, 10, 5, 2, 1};
 constexpr float SYSTEM_RATES[] = {1, 0.5f, 0.2f, 0.1f};
+/// Onboard queue sizes, in samples, largest first (up = more). 0 keeps only
+/// a few ms of slack, so a network stall loses samples.
+constexpr float QUEUE_SIZES[] = {1000, 500, 200, 100, 0};
+
+/// What the user changes on screen: handle() edits it, draw() shows it.
+struct Settings {
+  float sensors_hz, system_hz;
+  uint32_t queue;  // samples
+  bool wifi_sleep; // WiFi modem sleep: less power, slower recovery
+};
 
 /// The SENSOR_RATES entry closest to `hz` (by absolute difference).
 float nearest_sensor_rate(float hz);
@@ -63,17 +76,22 @@ public:
   void lock_sensors_rate(bool locked) { _sensors_locked = locked; }
 
   /// Applies a gesture or a press of the confirm button. Returns true when
-  /// the user saved a new rate into `sensors_hz` or `system_hz`.
-  bool handle(NessoGestures::Gesture g, bool confirm, float &sensors_hz,
-              float &system_hz);
+  /// the user changed something in `s` (to be applied and saved).
+  bool handle(NessoGestures::Gesture g, bool confirm, Settings &s);
 
   void draw(const SensorSample &s, const SystemSample &y, const PubStats &p,
-            const MadsInfo &m, float sensors_hz, float system_hz);
+            const MadsInfo &m, const Settings &set);
 
 private:
-  enum class Screen { sensors, system, mads };
-  static constexpr int SCREENS = 3;
+  enum class Screen { sensors, system, mads, link };
+  static constexpr int SCREENS = 4;
+  struct Choices {
+    const float *values;
+    int n;
+  };
 
+  Choices choices() const;                 // what this screen's picker offers
+  float current(const Settings &s) const;  // and the value it starts from
   void header(const char *title, float rate, bool connected); // rate < 0: none
   void draw_sensors(const SensorSample &s, const PubStats &p);
   void draw_system(const SystemSample &y);
@@ -81,6 +99,7 @@ private:
   void draw_locked_picker(float current, uint32_t period_ms);
   void draw_mads(const MadsInfo &m);
   void draw_rooms();
+  void draw_link(const Settings &set, const PubStats &p);
 
   lgfx::LGFX_Device &_display;
   lgfx::LGFX_Sprite _canvas;

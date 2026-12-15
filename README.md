@@ -168,15 +168,26 @@ self-contained MADS sensor node:
 
   Samples come from the IMU's FIFO, spaced by its own clock: sample `i` was
   taken at `(seq + i) * dt` ms after 400 Hz started. A jump in `seq` between
-  messages is samples lost to a stall longer than the FIFO holds (~0.36 s).
+  messages is samples the board had no room for: a stall longer than the
+  queue (below) holds, or than the FIFO holds (~0.36 s) with no queue.
   `gpio` is read once per message. The IMU clock runs about 1% fast against
   `millis` on the board tested (404 samples/s), so for long recordings use
   `millis` to correct the time base.
 * **`<name>/system`**, up to 1 Hz: battery (voltage, current, charge, capacity,
   time to empty/full, health, charging state, USB power), chip, IMU and
-  gauge temperatures, WiFi and memory.
-* **Display**: swipe left/right through three screens: sensors, system and
-  MADS. On the first two, swipe up/down to pick that topic's publish rate,
+  gauge temperatures, WiFi and memory. `pub` adds the queue: `queue` (size),
+  `queue_peak`, `dropped` (samples lost since the size was set) and
+  `wifi_sleep`.
+* **Sample queue and WiFi sleep**: a WiFi hiccup blocks `publish()` for up to
+  ~1.5 s. With a queue (100-1000 samples, picked on the LINK screen) samples
+  keep being taken meanwhile and are sent late, each with the `millis` of
+  when it was taken; with none (the default) they are lost, as before. The
+  board sends about 250 messages/s, so the backlog drains at about 50/s
+  above a 200 Hz rate (a 1.5 s stall: ~6 s to catch up). WiFi modem sleep
+  (on by default, the ESP32 default) saves power; off, a lost packet is
+  recovered sooner, but the drain rate was the same in our tests.
+* **Display**: swipe left/right through four screens: sensors, system, MADS
+  and LINK. On the first two, swipe up/down to pick that topic's publish rate,
   saved across reboots. The MADS screen shows the agent name, room, broker
   address and how it was found, the topics (in the accent colour when
   `pub_topic` set them), and whether the broker sets the rate. Swiping up on
@@ -189,6 +200,9 @@ self-contained MADS sensor node:
   yellow button wakes it, without doing anything else. On the two main
   screens the yellow button toggles it. On battery this measured 130 mA with
   the screen on and 97 mA with it off; `<name>/system` reports `sys.screen`.
+  The LINK screen shows WiFi sleep and the queue, with how full it is now,
+  its peak and the samples dropped: a tap toggles WiFi sleep, up/down picks
+  the queue size. Both are saved across reboots.
 * **Buzzer**: two rising tones when the broker link comes up, two falling
   ones when it drops.
 * **Topic root**: the agent name unless the broker's `mads.ini` gives the
@@ -203,7 +217,9 @@ self-contained MADS sensor node:
 * **Your own inputs**: `user_inputs.cpp` has three empty methods: `begin()`,
   `sensors(msg)` and `system(msg)`. Whatever they add to `msg` goes out with
   that message, with the I2C bus already locked for QWIIC/Grove reads. The
-  file has commented examples (a Grove switch, a QWIIC TMP102).
+  file has commented examples (a Grove switch, a QWIIC TMP102). `sensors()`
+  runs when a message is sent, so with a queue backlog its readings are newer
+  than the IMU samples they ride with.
 
 Measured on the board, alongside 1 Hz on `nesso/system`: 99.97 Hz on
 `nesso/sensors` at the 100 Hz setting (2999 messages in 30 s, longest interval
@@ -237,6 +253,8 @@ any other MADS agent's:
 `agent_id` defaults to the WiFi MAC; pass your own to the constructor
 (`Mads::Agent agent("kiln_1")`) if you prefer. There is no RTC on this board,
 so `millis` stands in for the desktop agent's `timecode`/`timestamp`.
+`publish(doc, topic, at_ms)` stamps `millis` with `at_ms` instead, for a
+reading taken earlier and sent later.
 
 **Size limit.** The serialized JSON, envelope included, must fit in 256 bytes
 on the UNO R4 and 1 KB on an ESP32; a bigger document makes `publish()` return

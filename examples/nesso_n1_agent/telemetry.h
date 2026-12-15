@@ -60,7 +60,7 @@ void sensors_to_json(const SensorSample &s, JsonDocument &doc);
 constexpr size_t MAX_BATCH = 12;   // keeps the JSON within the 1 KB publish limit
 constexpr float FIFO_DT_MS = 2.5f; // the IMU's 400 Hz output rate
 void sensor_fifo(bool on);
-/// Up to `max` buffered samples into s[]; GPIO is read once, into the last.
+/// Up to `max` buffered samples into s[]; GPIO is read once, into all of them.
 /// `dropped` grows by the samples the FIFO lost to overflow, which all
 /// precede s[0]: a batch never spans a gap.
 size_t read_sensor_batch(SensorSample *s, size_t max, uint32_t &dropped);

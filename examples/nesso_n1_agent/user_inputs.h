@@ -26,7 +26,10 @@ public:
   void begin();
 
   /// With every sensors message: up to 400 Hz, once per batch at 400 Hz.
-  /// Keep it fast (well under a millisecond): it delays the sample.
+  /// Keep it fast (well under a millisecond): it delays the message. It runs
+  /// when the message is sent, so with the onboard queue on (link screen) a
+  /// message from the backlog after a network stall carries readings newer
+  /// than its IMU sample.
   void sensors(JsonObject msg);
 
   /// With every system message (1 Hz by default): the place for slow

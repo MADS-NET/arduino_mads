@@ -439,9 +439,13 @@ bool Agent::publish(const char *json, size_t json_len, const char *topic) {
 }
 
 bool Agent::publish(JsonDocument &payload, const char *topic) {
+  return publish(payload, topic, millis());
+}
+
+bool Agent::publish(JsonDocument &payload, const char *topic, uint32_t at_ms) {
   payload["agent_id"] = _agent_id;
   payload["hostname"] = _hostname;
-  payload["millis"] = millis();
+  payload["millis"] = at_ms;
 
   size_t len = serialize_envelope(payload);
   if (len == 0)

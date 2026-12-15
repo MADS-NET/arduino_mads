@@ -22,11 +22,17 @@
 //   falling ones when it goes down.
 // * The green LED blips once for each `<name>/system` message the broker
 //   took, so it blinks at the system rate while the link is up.
-// * Display: swipe left/right through the sensors, system and MADS screens;
-//   on the first two, swipe up/down to pick that topic's publish rate (saved
-//   across reboots); on the MADS screen, swipe up to pick a room among those
-//   heard on the network (saved for this network; the board restarts). A `period` (ms) in this agent's mads.ini section forces
-//   the sensors rate to the listed one nearest 1/period instead.
+// * Display: swipe left/right through the sensors, system, MADS and link
+//   screens; on the first two, swipe up/down to pick that topic's publish
+//   rate (saved across reboots); on the MADS screen, swipe up to pick a room
+//   among those heard on the network (saved for this network; the board
+//   restarts). A `period` (ms) in this agent's mads.ini section forces the
+//   sensors rate to the listed one nearest 1/period instead.
+// * Link screen (settings saved across reboots): tap to turn WiFi modem
+//   sleep off, which costs power but recovers from lost packets faster, and
+//   swipe up/down for the onboard queue: samples taken while the network
+//   holds a publish up (a lost TCP segment costs ~1 s) wait there and go out
+//   late, in order, instead of being lost. See sample_queue.h.
 //
 // Needs, besides this library: Arduino_Nesso_N1 (from Library Manager) and
 // NessoWiFiManager (extras/NessoWiFiManager in this repository):
@@ -38,6 +44,7 @@
 #endif
 
 #include "logo.h"
+#include "sample_queue.h"
 #include "telemetry.h"
 #include "ui.h"
 #include "user_inputs.h"
@@ -75,34 +82,52 @@ constexpr uint32_t SCREEN_TIMEOUT_MS = 30000;
 constexpr uint32_t BLIP_MS = 30;    // LED on-time per system publish
 std::atomic<bool> g_blip{false};    // set by the publisher, consumed by loop()
 std::atomic<bool> g_screen_on{true};
-constexpr uint32_t CATCH_UP_US = 20000; // lateness made up before skipping
+// With no queue, the slack kept anyway: what publishing in line with the
+// reads used to make up for before skipping ahead, and at 400 Hz what the
+// IMU's FIFO used to hold through a stall (~0.36 s).
+constexpr uint32_t CATCH_UP_US = 20000;
+constexpr size_t FIFO_SAMPLES = 144;
 constexpr uint32_t BATCH_PERIOD_US = 10000; // 400 Hz: ~4 samples a message
 
-// Publish rates in mHz, written by the UI and read by the publisher task.
-std::atomic<uint32_t> g_sensors_mhz{100000}, g_system_mhz{1000};
+// User settings, written by the UI and read by the tasks; saved in NVS.
+std::atomic<uint32_t> g_sensors_mhz{100000}, g_system_mhz{1000}; // rates
+std::atomic<uint32_t> g_queue{0};     // onboard queue size, samples
+std::atomic<bool> g_wifi_sleep{true}; // the core's default
 
-// Latest samples and stats, handed from the publisher task to the UI.
+// Latest samples and stats, handed from the tasks to the UI.
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 SensorSample g_sensors = {};
 SystemSample g_system = {};
 PubStats g_stats = {};
 
-void load_rates() {
+SampleQueue sample_queue;
+TaskHandle_t g_publisher_task = nullptr; // woken by the sampler
+
+void load_settings() {
   Preferences p;
   if (!p.begin("n1agent", true))
     return; // first boot: keep the defaults
   g_sensors_mhz = p.getUInt("sensors", g_sensors_mhz);
   g_system_mhz = p.getUInt("system", g_system_mhz);
+  g_queue = min(p.getUInt("queue", 0), uint32_t(QUEUE_SIZES[0]));
+  g_wifi_sleep = p.getBool("wifisleep", true);
   p.end();
 }
 
-void save_rates() {
+void save_settings() {
   Preferences p;
   p.begin("n1agent", false);
   if (!g_period_ms) // a rate forced by the broker is not the user's choice
     p.putUInt("sensors", g_sensors_mhz);
   p.putUInt("system", g_system_mhz);
+  p.putUInt("queue", g_queue);
+  p.putBool("wifisleep", g_wifi_sleep);
   p.end();
+}
+
+Settings settings() {
+  return {g_sensors_mhz / 1000.0f, g_system_mhz / 1000.0f, g_queue,
+          g_wifi_sleep};
 }
 
 void set_topics(const char *prefix) {
@@ -117,19 +142,94 @@ void add_user_inputs(JsonDocument &doc, bool system) {
   system ? user_inputs.system(msg) : user_inputs.sensors(msg);
 }
 
-// Owns the MADS agent (it is not thread-safe) and the IMU/GPIO reads. Runs
-// above loop()'s priority, so a display refresh never delays a sample. The
-// slow system reads (~25 ms, mostly the chip temperature sensor) happen in
-// loop() instead; this task only publishes their latest copy.
-void publisher(void *) {
-  JsonDocument doc;
-  SensorSample s;
+// Reads the IMU and GPIO on schedule into the onboard queue. Above the
+// publisher's priority, so a publish held up by the network (or a display
+// refresh) never delays a sample.
+void sampler(void *) {
   SensorSample batch[MAX_BATCH];
-  SystemSample y;
   bool fifo_on = false;
   uint32_t seq = 0; // next FIFO sample's index, lost ones included
-  uint32_t next_s = micros(), next_y = micros();
+  size_t tried = 0; // the queue size last asked for
+  uint32_t next = micros();
+
+  for (;;) {
+    // 400 Hz streams through the IMU's FIFO, several samples per message; the
+    // lower rates read the IMU directly and send one sample per message.
+    const bool batch_mode = g_sensors_mhz >= 400000;
+    if (batch_mode != fifo_on) {
+      sensor_fifo(batch_mode);
+      fifo_on = batch_mode;
+      seq = 0;
+    }
+    const uint32_t period =
+        batch_mode ? BATCH_PERIOD_US : 1000000000ULL / g_sensors_mhz;
+    // No queue still keeps what in-line publishing did (see CATCH_UP_US),
+    // so short hiccups lose nothing.
+    const size_t want = batch_mode ? max<size_t>(g_queue, FIFO_SAMPLES)
+                        : g_queue  ? g_queue.load()
+                                   : max<size_t>(1, CATCH_UP_US / period);
+    if (want != tried) {
+      tried = want;
+      if (!sample_queue.resize(want)) { // keep the old one, and say so
+        Serial.printf("No memory for a %u-sample queue\n", unsigned(want));
+        g_queue = 0; // always fits; the screen then shows what is in effect
+      }
+    }
+
+    if (int32_t(micros() - next) >= 0) {
+      if (batch_mode) {
+        // Drained every pass, so the FIFO holds only fresh samples (the last
+        // was taken about now) and never overflows; a full queue drops its
+        // oldest instead, leaving a gap in seq.
+        uint32_t lost = 0;
+        const size_t n = read_sensor_batch(batch, MAX_BATCH, lost);
+        seq += lost; // every lost sample precedes batch[0]
+        sample_queue.add_dropped(lost);
+        const uint32_t ms = millis();
+        for (size_t i = 0; i < n; ++i)
+          sample_queue.push({batch[i],
+                             ms - uint32_t((n - 1 - i) * FIFO_DT_MS + 0.5f),
+                             seq++, true});
+        if (n) {
+          portENTER_CRITICAL(&g_mux);
+          g_sensors = batch[n - 1];
+          portEXIT_CRITICAL(&g_mux);
+        }
+        // A full read means more is waiting (after a stall): read again now.
+        next = micros() + (n == MAX_BATCH ? 0 : period);
+      } else {
+        SensorSample s;
+        read_sensors(s);
+        sample_queue.push({s, millis(), 0, false});
+        portENTER_CRITICAL(&g_mux);
+        g_sensors = s;
+        portEXIT_CRITICAL(&g_mux);
+        next += period;
+        if (int32_t(micros() - next) > int32_t(period)) // fell behind: skip
+          next = micros() + period;
+      }
+      xTaskNotifyGive(g_publisher_task);
+    }
+
+    const int32_t wait = int32_t(next - micros());
+    vTaskDelay(wait > 1000 ? pdMS_TO_TICKS(wait / 1000) : 1);
+  }
+}
+
+// Owns the MADS agent (it is not thread-safe): sends what the sampler queued,
+// oldest first, and the system message. Runs above loop()'s priority, so a
+// display refresh never holds the queue back. The slow system reads (~25 ms,
+// mostly the chip temperature sensor) happen in loop(); this task only
+// publishes their latest copy.
+void publisher(void *) {
+  JsonDocument doc;
+  QueuedSample q[MAX_BATCH];
+  SensorSample batch[MAX_BATCH];
+  SystemSample y;
+  uint32_t next_y = micros(), last_rest = millis();
   uint32_t window_start = millis(), sent_in_window = 0, failures = 0;
+  uint32_t failed_first = 0;  // the message last counted as a failure
+  bool failed_any = false;
   float sent_hz = 0;
 
   for (;;) {
@@ -152,60 +252,48 @@ void publisher(void *) {
       }
     }
 
-    // 400 Hz streams through the IMU's FIFO, several samples per message; the
-    // lower rates read the IMU directly and send one sample per message.
-    const bool batch_mode = g_sensors_mhz >= 400000;
-    if (batch_mode != fifo_on) {
-      sensor_fifo(batch_mode);
-      fifo_on = batch_mode;
-      seq = 0;
-    }
-    const uint32_t period_s =
-        batch_mode ? BATCH_PERIOD_US : 1000000000ULL / g_sensors_mhz;
     const uint32_t period_y = 1000000000ULL / g_system_mhz;
 
-    uint32_t now = micros();
-    if (batch_mode && int32_t(now - next_s) >= 0) {
-      uint32_t lost = 0;
-      const size_t n = read_sensor_batch(batch, MAX_BATCH, lost);
-      seq += lost; // every lost sample precedes batch[0]
-      if (n) {
-        doc.clear();
-        batch_to_json(batch, n, seq, FIFO_DT_MS, doc);
-        add_user_inputs(doc, false);
-        if (agent.publish(doc, g_sensors_topic))
-          sent_in_window += n;
-        else
-          ++failures;
-        seq += n;
-        portENTER_CRITICAL(&g_mux);
-        g_sensors = batch[n - 1];
-        portEXIT_CRITICAL(&g_mux);
-      }
-      // A full batch means more is waiting (after a stall): drain at once.
-      next_s = micros() + (n == MAX_BATCH ? 0 : period_s);
-    } else if (!batch_mode && int32_t(now - next_s) >= 0) {
-      read_sensors(s);
+    // The oldest queued sample; at 400 Hz up to MAX_BATCH of them in a row
+    // (a message never spans a gap in seq, nor a change of rate).
+    uint32_t first;
+    size_t n = sample_queue.peek(q, MAX_BATCH, first);
+    if (n) {
+      size_t k = 1;
+      while (q[0].batch && k < n && q[k].batch && q[k].seq == q[0].seq + k)
+        ++k;
+      n = k;
       doc.clear();
-      sensors_to_json(s, doc);
+      if (q[0].batch) {
+        for (size_t i = 0; i < n; ++i)
+          batch[i] = q[i].s;
+        batch_to_json(batch, n, q[0].seq, FIFO_DT_MS, doc);
+      } else {
+        sensors_to_json(q[0].s, doc);
+      }
       add_user_inputs(doc, false);
-      if (agent.publish(doc, g_sensors_topic))
-        ++sent_in_window;
-      else
-        ++failures;
-      // Catch up on small delays, so the average rate holds even when a
-      // publish takes most of a period; after a real stall (WiFi airtime,
-      // reconnect) skip ahead instead of bursting the backlog.
-      next_s += period_s;
-      if (int32_t(micros() - next_s) > int32_t(max(period_s, CATCH_UP_US)))
-        next_s = micros() + period_s;
-      portENTER_CRITICAL(&g_mux);
-      g_sensors = s;
-      portEXIT_CRITICAL(&g_mux);
+      // Stamped with when it was read, not when it is sent.
+      if (agent.publish(doc, g_sensors_topic, q[0].ms)) {
+        sample_queue.pop(first, n);
+        sent_in_window += n;
+      } else {
+        if (!failed_any || first != failed_first) // once per message, not
+          ++failures;                             // per retry
+        failed_any = true;
+        failed_first = first;
+        // A link that is down keeps them for when it is back (a full queue
+        // drops the oldest meanwhile); one that is up refused this message
+        // (too big?), so drop it rather than hold up the rest.
+        if (agent.connected()) {
+          sample_queue.pop(first, n);
+        } else {
+          sample_queue.unpeek();
+          vTaskDelay(pdMS_TO_TICKS(10));
+        }
+      }
     }
 
-    now = micros();
-    if (int32_t(now - next_y) >= 0) {
+    if (int32_t(micros() - next_y) >= 0) {
       portENTER_CRITICAL(&g_mux);
       y = g_system;
       portEXIT_CRITICAL(&g_mux);
@@ -221,6 +309,11 @@ void publisher(void *) {
       pub["via"] = g_broker_via;
       if (g_period_ms)
         pub["period_ms"] = g_period_ms.load();
+      const SampleQueue::Stats st = sample_queue.stats();
+      pub["queue"] = g_queue.load();
+      pub["queue_peak"] = st.peak;
+      pub["dropped"] = st.dropped;
+      pub["wifi_sleep"] = g_wifi_sleep.load();
       doc["sys"]["screen"] = g_screen_on.load();
       add_user_inputs(doc, true);
       if (agent.publish(doc, g_system_topic))
@@ -237,15 +330,22 @@ void publisher(void *) {
       window_start = millis();
       sent_in_window = 0;
       const bool up = agent.connected();
+      const SampleQueue::Stats st = sample_queue.stats();
       portENTER_CRITICAL(&g_mux);
-      g_stats = {sent_hz, failures, up};
+      g_stats = {sent_hz, failures, up, st.queued, st.peak, st.dropped};
       portEXIT_CRITICAL(&g_mux);
     }
 
-    const int32_t wait_s = int32_t(next_s - micros());
-    const int32_t wait_y = int32_t(next_y - micros());
-    const int32_t wait = wait_s < wait_y ? wait_s : wait_y;
-    vTaskDelay(wait > 1000 ? pdMS_TO_TICKS(wait / 1000) : 1);
+    // An empty queue waits for the sampler, or for the next system message;
+    // draining a backlog still leaves loop() a tick every 10 ms.
+    if (!n) {
+      const int32_t wait = int32_t(next_y - micros());
+      ulTaskNotifyTake(pdTRUE, wait > 1000 ? pdMS_TO_TICKS(wait / 1000) : 1);
+      last_rest = millis();
+    } else if (millis() - last_rest >= 10) {
+      vTaskDelay(1);
+      last_rest = millis();
+    }
   }
 }
 
@@ -320,7 +420,8 @@ void setup() {
   const bool imu_ok = telemetry_begin();
   user_inputs.begin();
   Wire.setClock(400000); // every device on the bus supports fast mode
-  load_rates();
+  load_settings();
+  WiFi.setSleep(g_wifi_sleep);
   ui.begin();
   SystemSample y;
   read_system(y); // so the first <name>/system publish is not all zeros
@@ -341,7 +442,8 @@ void setup() {
                 g_broker, g_broker_port, g_broker_via,
                 imu_ok ? "ok" : "FAILED");
 
-  xTaskCreate(publisher, "publisher", 8192, nullptr, 2, nullptr);
+  xTaskCreate(publisher, "publisher", 8192, nullptr, 2, &g_publisher_task);
+  xTaskCreate(sampler, "sampler", 4096, nullptr, 3, nullptr);
 }
 
 void draw_ui() {
@@ -354,7 +456,7 @@ void draw_ui() {
                       g_broker,     g_broker_port,
                       g_broker_via, g_topics_from_settings,
                       g_period_ms};
-  ui.draw(s, y, p, m, g_sensors_mhz / 1000.0f, g_system_mhz / 1000.0f);
+  ui.draw(s, y, p, m, settings());
 }
 
 // The screen sleeps after SCREEN_TIMEOUT_MS without a touch or a press; a
@@ -412,12 +514,17 @@ void loop() {
   }
 
   ui.lock_sensors_rate(g_period_ms != 0);
-  float sensors_hz = g_sensors_mhz / 1000.0f, system_hz = g_system_mhz / 1000.0f;
-  if (ui.handle(g, confirm, sensors_hz, system_hz)) {
+  Settings set = settings();
+  if (ui.handle(g, confirm, set)) {
     if (!g_period_ms)
-      g_sensors_mhz = lroundf(sensors_hz * 1000);
-    g_system_mhz = lroundf(system_hz * 1000);
-    save_rates();
+      g_sensors_mhz = lroundf(set.sensors_hz * 1000);
+    g_system_mhz = lroundf(set.system_hz * 1000);
+    g_queue = set.queue; // the sampler resizes it
+    if (set.wifi_sleep != g_wifi_sleep) {
+      g_wifi_sleep = set.wifi_sleep;
+      WiFi.setSleep(set.wifi_sleep);
+    }
+    save_settings();
   }
 
   // Room picker (swipe up on the MADS screen): list the rooms heard on this

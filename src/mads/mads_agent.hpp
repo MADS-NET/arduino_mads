@@ -125,6 +125,10 @@ public:
    */
   bool publish(JsonDocument &payload, const char *topic = nullptr);
 
+  /// As publish(payload, topic), but `millis` is `at_ms` rather than now:
+  /// for a reading taken earlier and sent later, e.g. from a queue.
+  bool publish(JsonDocument &payload, const char *topic, uint32_t at_ms);
+
   /**
    * Publishes a binary blob: `blob_len` bytes sent verbatim, preceded by a
    * JSON metadata part, as `[topic][json meta][raw bytes]` -- exactly the
