@@ -560,7 +560,7 @@ Verified against a real broker, but from a desktop build rather than the
 board: the SUB/`poll()` path, subscription replay after reconnect, and blob
 publishing (including the >255-byte large-frame path).
 
-Finding the broker by room, on a Nesso N1 against `mads broker` v3.0.0: the
+Finding the broker by room, on a Nesso N1 against `mads broker` v3.1.0: the
 board found the broker by room `mads` at the address on its own subnet, fell
 back to the stored address when the room was not advertised, and reported no
 broker when it had neither. The desktop suite checks the parser against a

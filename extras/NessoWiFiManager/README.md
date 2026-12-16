@@ -48,6 +48,13 @@ arduino-cli compile --fqbn esp32:esp32:arduino_nesso_n1 \
   --library extras/NessoWiFiManager extras/NessoWiFiManager/examples/connect
 ```
 
+To flash a new Nesso board:
+
+```sh
+arduino-cli compile --fqbn esp32:esp32:arduino_nesso_n1 --upload -p /dev/cu.usbmodem1101 \
+  --library . --library extras/NessoWiFiManager examples/nesso_n1_agent
+```
+
 ## Behaviour at boot
 
 `begin()` blocks until WiFi is connected.

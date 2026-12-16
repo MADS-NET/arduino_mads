@@ -6,7 +6,7 @@
 // 39092 to every interface's broadcast address:
 //
 //   {"ip":"10.0.0.5","room":"mads","ports":{"settings":9092,"frontend":9090,
-//    "backend":9091},"encrypted":false,"version":"v3.0.0","hostname":"lab"}
+//    "backend":9091},"encrypted":false,"version":"v3.1.0","hostname":"lab"}
 //
 // Discovery only listens: there is no query. This matches what the desktop
 // Mads::ServiceDiscovery client accepts, including its one sanity rule, that
@@ -21,7 +21,7 @@ struct BrokerInfo {
   char ip[16];            // dotted quad
   uint16_t settings_port; // what Agent::begin() takes
   bool encrypted;         // broker runs --crypto: needs set_crypto() keys
-  char version[16];       // e.g. "v3.0.0"; empty if not advertised
+  char version[16];       // e.g. "v3.1.0"; empty if not advertised
   char room[40];          // as advertised; longer names are cut to 39 chars
 };
 

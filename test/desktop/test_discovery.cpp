@@ -1,5 +1,5 @@
 // Pure unit tests for Mads::parse_advertisement -- no network, no board. The
-// first fixture is verbatim what `mads broker` v3.0.0 broadcast on UDP 39092.
+// first fixture is verbatim what `mads broker` v3.1.0 broadcast on UDP 39092.
 #include "discovery.hpp"
 
 #include <cstdio>
@@ -22,7 +22,7 @@ static const char *kReal =
     "{\"encrypted\":false,\"hostname\":\"Fram-V-5.local\",\"ip\":\"192.168.139.3\","
     "\"ports\":{\"backend\":9091,\"frontend\":9090,\"settings\":9092},"
     "\"prefer_loopback_for_local_services\":true,\"room\":\"mads\","
-    "\"version\":\"v3.0.0\"}";
+    "\"version\":\"v3.1.0\"}";
 
 static bool parse(const char *json, const char *sender, const char *room,
                   Mads::BrokerInfo &out) {
@@ -37,7 +37,7 @@ int main() {
   CHECK(std::strcmp(b.ip, "192.168.139.3") == 0);
   CHECK(b.settings_port == 9092);
   CHECK(!b.encrypted);
-  CHECK(std::strcmp(b.version, "v3.0.0") == 0);
+  CHECK(std::strcmp(b.version, "v3.1.0") == 0);
   CHECK(std::strcmp(b.room, "mads") == 0);
   CHECK(parse(kReal, "192.168.139.3", "", b));
   CHECK(parse(kReal, "192.168.139.3", nullptr, b));
